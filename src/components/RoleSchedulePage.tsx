@@ -1676,43 +1676,9 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     showToast(`Escala de ${monthName}/${viewYear} resetada.`);
   };
 
-  // Obtém as folgas de um colaborador (respeitando escalas salvas ou fallback)
-  const getEmployeeOffsMap = (empId: string, teamId: number): Record<number, boolean | string> => {
-    const empOffs = currentMonthSchedule[empId];
-    if (empOffs) return empOffs;
-    if (isCurrentMonthGenerated) return {};
-
-    const teamFirstOff = getInitialTeamOffDay(
-      teamId,
-      settings.numTeams,
-      currentViewScaleType,
-      settings.customTeamOffDays
-    );
-    const cycleL =
-      currentViewScaleType === '5x1' ? 6 : currentViewScaleType === '5x2' ? 7 : currentViewScaleType === '6x1' ? 7 : 2;
-    const fallbackDays: Record<number, boolean> = {};
-    for (let d = 1; d <= dateColumns.length; d++) {
-      if (currentViewScaleType === '5x2') {
-        if (currentViewOffDayStyle === 'interleaved' || settings.customTeamOffDays?.[teamId] === undefined) {
-          fallbackDays[d] = isTeamOff5x2(
-            viewYear,
-            viewMonth,
-            d,
-            teamId,
-            settings.rotationMode ?? 'weekly_rotation',
-            currentViewOffDayStyle
-          );
-        } else {
-          fallbackDays[d] =
-            ((d - teamFirstOff) % 7 + 7) % 7 === 0 ||
-            ((d - (teamFirstOff + 1)) % 7 + 7) % 7 === 0;
-        }
-      } else {
-        fallbackDays[d] =
-          ((d - teamFirstOff) % cycleL + cycleL) % cycleL === 0;
-      }
-    }
-    return fallbackDays;
+  // Obtém as folgas de um colaborador (respeitando escalas salvas no mês visualizado)
+  const getEmployeeOffsMap = (empId: string, _teamId?: number): Record<number, boolean | string> => {
+    return currentMonthSchedule[empId] || {};
   };
 
   // Colaboradores da categoria com férias ativas no mês visualizado
@@ -2264,43 +2230,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                     }
 
                     return activeMembersInTable.map((emp) => {
-                      let empOffs = currentMonthSchedule[emp.id];
-                      if (!empOffs && isCurrentMonthGenerated) {
-                        // Se o colaborador acabou de ser cadastrado no setor enquanto a escala já estava gerada,
-                        // herda visualmente na hora a folga sincronizada da equipe dele
-                        const teamFirstOff = getInitialTeamOffDay(
-                          team.id,
-                          settings.numTeams,
-                          currentViewScaleType
-                        );
-                        const cycleLen =
-                          currentViewScaleType === '5x1' ? 6 : currentViewScaleType === '5x2' ? 7 : currentViewScaleType === '6x1' ? 7 : 2;
-                        const fallbackDays: Record<number, boolean> = {};
-                        for (let d = 1; d <= dateColumns.length; d++) {
-                          if (currentViewScaleType === '5x2') {
-                            if (currentViewOffDayStyle === 'interleaved' || settings.customTeamOffDays?.[team.id] === undefined) {
-                              fallbackDays[d] = isTeamOff5x2(
-                                viewYear,
-                                viewMonth,
-                                d,
-                                team.id,
-                                settings.rotationMode ?? 'weekly_rotation',
-                                currentViewOffDayStyle
-                              );
-                            } else {
-                              fallbackDays[d] =
-                                ((d - teamFirstOff) % 7 + 7) % 7 === 0 ||
-                                ((d - (teamFirstOff + 1)) % 7 + 7) % 7 === 0;
-                            }
-                          } else {
-                            fallbackDays[d] =
-                              ((d - teamFirstOff) % cycleLen + cycleLen) % cycleLen === 0;
-                          }
-                        }
-                        empOffs = fallbackDays;
-                      } else if (!empOffs) {
-                        empOffs = {};
-                      }
+                      const empOffs = currentMonthSchedule[emp.id] || {};
 
                       // Verifica se o colaborador tem algum afastamento ativo
                       const activeLeave = leaves.find((l) => l.employeeId === emp.id);
