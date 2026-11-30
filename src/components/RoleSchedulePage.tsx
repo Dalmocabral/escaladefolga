@@ -1499,7 +1499,8 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
           teamDays,
           memberIds,
           prevMonthData,
-          prevMonthTotalDays
+          prevMonthTotalDays,
+          effectiveOffDayStyle
         );
       }
 

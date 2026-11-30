@@ -54,16 +54,23 @@ test('sete equipes têm exatamente duas equipes de folga por dia e respeitam o m
     'fixed/consecutive': 5,
     'weekly_rotation/consecutive': 6,
     'fixed/interleaved': 3,
-    'weekly_rotation/interleaved': 4,
+    'weekly_rotation/interleaved': 3,
   };
 
   for (const offDayStyle of ['consecutive', 'interleaved']) {
     for (const rotationMode of ['fixed', 'weekly_rotation']) {
       let maxWorkRun = 0;
+      let consecutiveOffCount = 0;
       for (let teamId = 0; teamId < 7; teamId++) {
         let workRun = 0;
+        let prevWasOff = false;
         for (const date of dateRange(start, end)) {
-          if (isOff(date, teamId, rotationMode, offDayStyle)) {
+          const off = isOff(date, teamId, rotationMode, offDayStyle);
+          if (off && prevWasOff) {
+            consecutiveOffCount++;
+          }
+          prevWasOff = off;
+          if (off) {
             workRun = 0;
           } else {
             workRun++;
@@ -72,6 +79,9 @@ test('sete equipes têm exatamente duas equipes de folga por dia e respeitam o m
         }
       }
       assert.equal(maxWorkRun, expectedRuns[`${rotationMode}/${offDayStyle}`]);
+      if (offDayStyle === 'interleaved') {
+        assert.equal(consecutiveOffCount, 0, `interleaved não pode ter folgas consecutivas em ${rotationMode}`);
+      }
 
       for (const date of dateRange(start, end)) {
         const teamsOff = Array.from({ length: 7 }, (_, teamId) => teamId).filter((teamId) =>
@@ -197,7 +207,7 @@ test('40 colaboradores em sete equipes e três férias mantêm entre 25 e 30 dis
   assert.equal(new Set(vacationTeamIds).size, 3);
   const expectedRanges = {
     consecutive: { scheduled: [28, 30], available: [25, 30] },
-    interleaved: { scheduled: [28, 29], available: [25, 29] },
+    interleaved: { scheduled: [28, 30], available: [25, 30] },
   };
 
   for (const offDayStyle of ['consecutive', 'interleaved']) {
@@ -236,5 +246,44 @@ test('40 colaboradores em sete equipes e três férias mantêm entre 25 e 30 dis
       expectedRanges[offDayStyle].available,
       `${offDayStyle}: disponíveis depois das férias`
     );
+  }
+});
+
+test('continuidade na escala 5x2 intercalada não gera folgas consecutivas nem 3 folgas em 7 dias', () => {
+  const previousMonth = {
+    26: false, 27: false, 28: false, 29: false, 30: false
+  };
+
+  const targetMonth = {};
+  for (let day = 1; day <= 31; day++) {
+    targetMonth[day] = isOff(new Date(Date.UTC(2026, 11, day)), 0, 'weekly_rotation', 'interleaved');
+  }
+
+  const adjusted = enforce5x2TeamContinuity(
+    targetMonth,
+    ['driver-0'],
+    { 'driver-0': previousMonth },
+    30,
+    'interleaved'
+  );
+
+  assert.equal(adjusted[2], true);
+  assert.equal(adjusted[3], false);
+
+  for (let day = 1; day < 31; day++) {
+    assert.ok(!(adjusted[day] && adjusted[day + 1]), `Dia ${day} e ${day + 1} não podem ser folgas consecutivas`);
+  }
+
+  const first7OffCount = [1, 2, 3, 4, 5, 6, 7].filter((d) => adjusted[d]).length;
+  assert.equal(first7OffCount, 2, 'Primeiros 7 dias devem ter exatamente 2 folgas na escala 5x2');
+
+  let streak = 5;
+  for (let day = 1; day <= 31; day++) {
+    if (!adjusted[day]) {
+      streak++;
+      assert.ok(streak <= 6, `Dia ${day} ultrapassou 6 dias seguidos de trabalho`);
+    } else {
+      streak = 0;
+    }
   }
 });

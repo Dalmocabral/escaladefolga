@@ -534,17 +534,20 @@ export function isTeamOff5x2Continuous(
 /**
  * Pares de folgas semanais intercaladas para a Escala 5x2.
  * (0 = Domingo, 1 = Segunda, 2 = Terça, 3 = Quarta, 4 = Quinta, 5 = Sexta, 6 = Sábado).
- * Em padrão fixo, os pares permitem no máximo 3 dias de trabalho seguidos; na rotação semanal, a troca entre semanas pode chegar a 4.
- * Com as sete equipes ativas, em cada dia duas folgam e cinco trabalham.
+ * Ciclo ordenado de modo que na transição entre semanas (Sábado -> Domingo) NUNCA ocorram
+ * folgas consecutivas (ex: Sábado e Domingo seguidos).
+ * Em todos os momentos os períodos de trabalho entre folgas são de 2 ou 3 dias (padrão 3x1 e 2x1),
+ * sem nunca ultrapassar o limite regulamentar ou gerar 3 folgas em uma mesma semana.
+ * Com as sete equipes ativas, em cada dia exatamente duas folgam e cinco trabalham.
  */
 export const INTERLEAVED_PAIRS_5X2: [number, number][] = [
-  [3, 0], // Par 0: Quarta e Domingo
-  [4, 1], // Par 1: Quinta e Segunda
-  [5, 2], // Par 2: Sexta e Terça
-  [6, 3], // Par 3: Sábado e Quarta
-  [0, 4], // Par 4: Domingo e Quinta
-  [1, 5], // Par 5: Segunda e Sexta
-  [2, 6], // Par 6: Terça e Sábado
+  [0, 3], // Par 0: Domingo e Quarta
+  [0, 4], // Par 1: Domingo e Quinta
+  [1, 5], // Par 2: Segunda e Sexta
+  [2, 6], // Par 3: Terça e Sábado
+  [3, 6], // Par 4: Quarta e Sábado
+  [2, 5], // Par 5: Terça e Sexta
+  [1, 4], // Par 6: Segunda e Quinta
 ];
 
 /**
@@ -559,12 +562,15 @@ export function isTeamOff5x2Interleaved(
   return isTeamOff5x2(year, month, day, teamId, 'weekly_rotation', 'interleaved');
 }
 
-/** Evita mais de seis dias trabalhados seguidos ao continuar de um mês editado. */
+/** Evita mais de seis dias trabalhados seguidos ao continuar de um mês anterior ou editado,
+ * garantindo que a escala 5x2 mantenha a cota de folgas (2 folgas por período de 7 dias)
+ * e nunca crie folgas consecutivas indesejadas em regime intercalado. */
 export function enforce5x2TeamContinuity(
   teamDays: Record<number, boolean>,
   memberIds: string[],
   previousMonthData: Record<string, Record<number, boolean | string>>,
-  previousMonthDays: number
+  previousMonthDays: number,
+  _offDayStyle: OffDayStyle = 'consecutive'
 ): Record<number, boolean> {
   let workedAtMonthEnd = 0;
 
@@ -583,8 +589,10 @@ export function enforce5x2TeamContinuity(
   });
 
   const adjustedDays = { ...teamDays };
+  const totalDays = Object.keys(adjustedDays).length;
   let consecutiveWorkDays = workedAtMonthEnd;
-  for (let day = 1; day <= Object.keys(adjustedDays).length; day++) {
+
+  for (let day = 1; day <= totalDays; day++) {
     if (adjustedDays[day]) {
       consecutiveWorkDays = 0;
       continue;
@@ -592,8 +600,19 @@ export function enforce5x2TeamContinuity(
 
     consecutiveWorkDays++;
     if (consecutiveWorkDays > 6) {
+      // Limite legal de 6 dias consecutivos atingido: descanso obrigatório no dia
       adjustedDays[day] = true;
       consecutiveWorkDays = 0;
+
+      // Compensação: a folga regulamentar foi antecipada para 'day'.
+      // Para manter a cota da semana (exatamente 2 folgas em 7 dias) e evitar folgas consecutivas,
+      // cancelamos a próxima folga programada que ficou redundante no ciclo semanal.
+      for (let next = day + 1; next <= Math.min(day + 5, totalDays); next++) {
+        if (adjustedDays[next]) {
+          adjustedDays[next] = false;
+          break;
+        }
+      }
     }
   }
 
