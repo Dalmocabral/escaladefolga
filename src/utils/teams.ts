@@ -124,7 +124,11 @@ export const getInitialTeamOffDay = (
   return (teamIdx % 2) + 1;
 };
 
-export function distributeEmployeesToTeams<T>(items: T[], numTeams: number) {
+export function distributeEmployeesToTeams<T>(
+  items: T[],
+  numTeams: number,
+  vacationIds?: Set<string> | string[]
+): { team: TeamConfig; members: T[] }[] {
   const result: { team: TeamConfig; members: T[] }[] = [];
   const safeNumTeams = Math.max(1, Math.min(numTeams, TEAMS.length));
 
@@ -136,23 +140,86 @@ export function distributeEmployeesToTeams<T>(items: T[], numTeams: number) {
     return result;
   }
 
-  const baseSize = Math.floor(total / safeNumTeams);
-  const remainder = total % safeNumTeams;
+  const getEmpId = (item: T): string => {
+    if (typeof item === 'string') return item;
+    return item && typeof item === 'object' && 'id' in item && typeof (item as { id: unknown }).id === 'string'
+      ? (item as { id: string }).id
+      : '';
+  };
 
-  let currentIndex = 0;
-  for (let i = 0; i < safeNumTeams; i++) {
-    const extra = i >= (safeNumTeams - remainder) ? 1 : 0;
-    const count = baseSize + extra;
-    const members = items.slice(currentIndex, currentIndex + count);
-    currentIndex += count;
+  const vacationSet =
+    vacationIds instanceof Set
+      ? vacationIds
+      : new Set<string>(Array.isArray(vacationIds) ? vacationIds : []);
 
-    result.push({
-      team: TEAMS[i],
-      members,
-    });
+  // Quando não há afastamentos/férias informados, distribui uniformemente
+  if (vacationSet.size === 0) {
+    const baseSize = Math.floor(total / safeNumTeams);
+    const remainder = total % safeNumTeams;
+
+    let currentIndex = 0;
+    for (let i = 0; i < safeNumTeams; i++) {
+      const extra = i >= (safeNumTeams - remainder) ? 1 : 0;
+      const count = baseSize + extra;
+      const members = items.slice(currentIndex, currentIndex + count);
+      currentIndex += count;
+
+      result.push({
+        team: TEAMS[i],
+        members,
+      });
+    }
+
+    return result;
   }
 
-  return result;
+  // Distribuição Inteligente considerando afastamentos (ex: férias):
+  // 1. Distribui os colaboradores ativos primeiro para garantir que a quantidade de ativos por equipe
+  //    difira no máximo em 1 (ex: 37 ativos em 7 equipes -> 5 equipes de 5 e 2 equipes de 6).
+  // 2. Aloca os colaboradores em férias nas equipes menores para balancear o efetivo total (máx dif 1).
+  const active = items.filter((item) => !vacationSet.has(getEmpId(item)));
+  const onVacation = items.filter((item) => vacationSet.has(getEmpId(item)));
+
+  const baseActive = Math.floor(active.length / safeNumTeams);
+  const remActive = active.length % safeNumTeams;
+
+  const teams = Array.from({ length: safeNumTeams }, (_, i) => ({
+    team: TEAMS[i],
+    members: [] as T[],
+    activeCount: 0,
+  }));
+
+  // Distribui os membros ativos (as equipes finais recebem o extra para manter simetria padrão)
+  let actIdx = 0;
+  for (let i = 0; i < safeNumTeams; i++) {
+    const extra = i >= (safeNumTeams - remActive) ? 1 : 0;
+    const count = baseActive + extra;
+    for (let j = 0; j < count; j++) {
+      if (actIdx < active.length) {
+        teams[i].members.push(active[actIdx++]);
+        teams[i].activeCount++;
+      }
+    }
+  }
+
+  // Aloca colaboradores em férias nas equipes com menor total de membros
+  // e menor número de membros ativos
+  for (const vacEmp of onVacation) {
+    let bestTeam = teams[0];
+    for (let i = 1; i < safeNumTeams; i++) {
+      if (teams[i].members.length < bestTeam.members.length) {
+        bestTeam = teams[i];
+      } else if (
+        teams[i].members.length === bestTeam.members.length &&
+        teams[i].activeCount < bestTeam.activeCount
+      ) {
+        bestTeam = teams[i];
+      }
+    }
+    bestTeam.members.push(vacEmp);
+  }
+
+  return teams.map(({ team, members }) => ({ team, members }));
 }
 
 export interface ReorganizeTeamsOptions {

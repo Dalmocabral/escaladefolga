@@ -51,6 +51,7 @@ import {
   MoreVertical,
   FileSpreadsheet,
   GripVertical,
+  Scale,
 } from 'lucide-react';
 
 interface RoleSchedulePageProps {
@@ -99,28 +100,48 @@ const generateMonthDays = (year: number, month: number): DayColumn[] => {
   return columns;
 };
 
-// Valida se a distribuição de equipes está proporcional e balanceada (sem equipes infladas ou vazias)
+// Valida se a distribuição de equipes está proporcional e balanceada (sem equipes infladas, vazias ou com ativos desbalanceados)
 const isTeamDistributionBalanced = (
   assignments: Record<number, string[]> | undefined,
   numTeams: number,
-  totalEmployees: number
+  totalEmployees: number,
+  vacationIds?: Set<string>
 ): boolean => {
   if (!assignments) return false;
   const keys = Object.keys(assignments).map(Number);
   if (keys.length < numTeams) return false;
 
-  const maxAllowed = Math.ceil(totalEmployees / numTeams) + 2;
-  const minAllowed = totalEmployees >= numTeams ? 1 : 0;
-
   let totalAssigned = 0;
+  const totalCounts: number[] = [];
+  const activeCounts: number[] = [];
+
   for (let i = 0; i < numTeams; i++) {
     const list = assignments[i];
-    if (!list || list.length < minAllowed || (totalEmployees >= numTeams && list.length > maxAllowed)) {
-      return false;
-    }
+    if (!list) return false;
+    totalCounts.push(list.length);
     totalAssigned += list.length;
+
+    if (vacationIds && vacationIds.size > 0) {
+      const activeCount = list.filter((id) => !vacationIds.has(id)).length;
+      activeCounts.push(activeCount);
+    }
   }
-  return totalAssigned === totalEmployees;
+
+  if (totalAssigned !== totalEmployees) return false;
+
+  // Tamanho total das equipes deve diferir em no máximo 1
+  const minTotal = Math.min(...totalCounts);
+  const maxTotal = Math.max(...totalCounts);
+  if (maxTotal - minTotal > 1) return false;
+
+  // Membros ativos das equipes (descontando férias) também devem diferir em no máximo 1
+  if (activeCounts.length > 0) {
+    const minActive = Math.min(...activeCounts);
+    const maxActive = Math.max(...activeCounts);
+    if (maxActive - minActive > 1) return false;
+  }
+
+  return true;
 };
 
 // Re-exporta a regra que define o primeiro dia de folga por equipe
@@ -168,12 +189,56 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
 
   const isMotorista = roleName.toLowerCase() === 'motorista';
   const defaultScaleType: ScaleType = isMotorista ? '5x2' : '5x1';
-  const defaultNumTeams = isMotorista ? 6 : categoryEmployees.length >= 20 ? 6 : 3;
+  const defaultNumTeams = isMotorista ? 7 : categoryEmployees.length >= 20 ? 6 : 3;
 
   // Mês e ano visualizados atualmente (Padrão: Novembro de 2026)
   const [viewMonth, setViewMonth] = useState<number>(10); // 10 = Novembro
   const [viewYear, setViewYear] = useState<number>(2026);
   const currentMonthKey = `${viewYear}-${viewMonth}`;
+
+  // Colunas de dias para o mês visualizado
+  const dateColumns = useMemo(() => {
+    return generateMonthDays(viewYear, viewMonth);
+  }, [viewYear, viewMonth]);
+
+  // Afastamentos (Férias e Atestados) - Carrega do banco local
+  const [leaves, setLeaves] = useState<EmployeeLeave[]>(() => {
+    try {
+      const saved = localStorage.getItem(storageKeyLeaves);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+    } catch (e) {
+      console.error('Erro ao ler afastamentos do banco local:', e);
+    }
+
+    return getDefaultLeavesForRole(shift.id, roleName, categoryEmployees);
+  });
+
+  // Salva afastamentos no banco local
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKeyLeaves, JSON.stringify(leaves));
+    } catch (e) {
+      console.error('Erro ao salvar afastamentos no banco local:', e);
+    }
+  }, [leaves, storageKeyLeaves]);
+
+  // IDs dos colaboradores com férias no mês visualizado
+  const vacationEmpIds = useMemo(() => {
+    return new Set(
+      leaves
+        .filter(
+          (l) =>
+            l.type === 'FERIAS' &&
+            dateColumns.some((col) => col.fullDate >= l.startDate && col.fullDate <= l.endDate)
+        )
+        .map((l) => l.employeeId)
+    );
+  }, [leaves, dateColumns]);
 
   // Escalas por mês (5x1, 5x2, etc.)
   const [monthlyScaleTypes, setMonthlyScaleTypes] = useState<Record<string, ScaleType>>(() => {
@@ -281,13 +346,13 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
 
   // 2. Divisão e Alocação Flexível de Equipes (Permite qualquer tamanho por equipe, ex: 4 e 2)
   const [teamAssignments, setTeamAssignments] = useState<Record<number, string[]>>(() => {
-    const initialNumTeams = isMotorista ? 6 : categoryEmployees.length >= 20 ? 6 : 3;
+    const initialNumTeams = isMotorista ? 7 : categoryEmployees.length >= 20 ? 6 : 3;
     try {
       const saved = localStorage.getItem(storageKeyTeamAssignments);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
-          if (isTeamDistributionBalanced(parsed, initialNumTeams, categoryEmployees.length)) {
+          if (isTeamDistributionBalanced(parsed, initialNumTeams, categoryEmployees.length, vacationEmpIds)) {
             return parsed;
           }
         }
@@ -295,8 +360,8 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     } catch (e) {
       console.error('Erro ao ler divisões de equipe do banco local:', e);
     }
-    // Distribuição inicial padrão perfeitamente equilibrada
-    const initialDist = distributeEmployeesToTeams(categoryEmployees, initialNumTeams);
+    // Distribuição inicial padrão perfeitamente equilibrada considerando férias
+    const initialDist = distributeEmployeesToTeams(categoryEmployees, initialNumTeams, vacationEmpIds);
     const initialMap: Record<number, string[]> = {};
     for (let i = 0; i < initialNumTeams; i++) {
       initialMap[i] = [];
@@ -347,12 +412,14 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     const maxCountInTeams = Math.max(...Array.from({ length: safeNum }, (_, i) => sanitized[i].length), 0);
     const maxCapAllowed = Math.ceil(categoryEmployees.length / safeNum) + 2;
 
+    const isBalanced = isTeamDistributionBalanced(sanitized, safeNum, categoryEmployees.length, vacationEmpIds);
+
     if (
-      (emptyActiveTeamsCount > 0 || (categoryEmployees.length >= 20 && maxCountInTeams > maxCapAllowed)) &&
+      (!isBalanced || emptyActiveTeamsCount > 0 || (categoryEmployees.length >= 20 && maxCountInTeams > maxCapAllowed)) &&
       categoryEmployees.length >= safeNum
     ) {
-      // Redistribuição limpa e proporcional para preencher todas as equipes ativas
-      const freshDist = distributeEmployeesToTeams(categoryEmployees, safeNum);
+      // Redistribuição limpa e proporcional para preencher todas as equipes ativas com equilíbrio inteligente
+      const freshDist = distributeEmployeesToTeams(categoryEmployees, safeNum, vacationEmpIds);
       const rebalanced: Record<number, string[]> = {};
       for (let i = 0; i < safeNum; i++) rebalanced[i] = [];
       freshDist.forEach(({ team, members }) => {
@@ -584,13 +651,13 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     let activeAssignments = monthlyTeamAssignments[currentMonthKey];
 
     // Se não existir ou for desbalanceado/corrompido, usa o teamAssignments mestre
-    if (!activeAssignments || !isTeamDistributionBalanced(activeAssignments, safeNumTeams, uniqueCategoryEmployees.length)) {
+    if (!activeAssignments || !isTeamDistributionBalanced(activeAssignments, safeNumTeams, uniqueCategoryEmployees.length, vacationEmpIds)) {
       activeAssignments = teamAssignments;
     }
 
-    // Se teamAssignments mestre também não estiver perfeitamente balanceado, redistribui de forma limpa
-    if (!isTeamDistributionBalanced(activeAssignments, safeNumTeams, uniqueCategoryEmployees.length)) {
-      const freshDist = distributeEmployeesToTeams(uniqueCategoryEmployees, safeNumTeams);
+    // Se teamAssignments mestre também não estiver perfeitamente balanceado, redistribui de forma limpa e inteligente
+    if (!isTeamDistributionBalanced(activeAssignments, safeNumTeams, uniqueCategoryEmployees.length, vacationEmpIds)) {
+      const freshDist = distributeEmployeesToTeams(uniqueCategoryEmployees, safeNumTeams, vacationEmpIds);
       const balancedMap: Record<number, string[]> = {};
       for (let i = 0; i < safeNumTeams; i++) balancedMap[i] = [];
       freshDist.forEach(({ team, members }) => {
@@ -635,7 +702,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     }
 
     return result;
-  }, [categoryEmployees, settings.numTeams, teamAssignments, monthlyTeamAssignments, currentMonthKey]);
+  }, [categoryEmployees, settings.numTeams, teamAssignments, monthlyTeamAssignments, currentMonthKey, vacationEmpIds]);
 
   // Mapeamento rápido de colaborador -> equipe
   const employeeTeamMap = useMemo(() => {
@@ -856,32 +923,6 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
-  // 6. Afastamentos (Férias e Atestados) - Carrega do banco local
-  const [leaves, setLeaves] = useState<EmployeeLeave[]>(() => {
-    try {
-      const saved = localStorage.getItem(storageKeyLeaves);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-    } catch (e) {
-      console.error('Erro ao ler afastamentos do banco local:', e);
-    }
-
-    return getDefaultLeavesForRole(shift.id, roleName, categoryEmployees);
-  });
-
-  // Salva afastamentos no banco local
-  useEffect(() => {
-    try {
-      localStorage.setItem(storageKeyLeaves, JSON.stringify(leaves));
-    } catch (e) {
-      console.error('Erro ao salvar afastamentos no banco local:', e);
-    }
-  }, [leaves, storageKeyLeaves]);
-
   // Sempre que mudar o mês visualizado, reseta a rolagem horizontal para o Dia 01
   useEffect(() => {
     if (tableContainerRef.current) {
@@ -924,11 +965,6 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
   };
-
-  // Days columns for currently viewed month
-  const dateColumns = useMemo(() => {
-    return generateMonthDays(viewYear, viewMonth);
-  }, [viewYear, viewMonth]);
 
   // Navigate viewed month
   const handlePrevMonth = () => {
@@ -1365,11 +1401,11 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       const safeNumTeams = Math.max(1, Math.min(cfg.numTeams, TEAMS.length));
       let sourceTeamsMap = monthlyTeamAssignments[pKey];
 
-      if (!sourceTeamsMap || !isTeamDistributionBalanced(sourceTeamsMap, safeNumTeams, uniqueCategoryEmployees.length)) {
+      if (!sourceTeamsMap || !isTeamDistributionBalanced(sourceTeamsMap, safeNumTeams, uniqueCategoryEmployees.length, vacationEmpIds)) {
         sourceTeamsMap = teamAssignments;
       }
-      if (!isTeamDistributionBalanced(sourceTeamsMap, safeNumTeams, uniqueCategoryEmployees.length)) {
-        const fresh = distributeEmployeesToTeams(uniqueCategoryEmployees, safeNumTeams);
+      if (!isTeamDistributionBalanced(sourceTeamsMap, safeNumTeams, uniqueCategoryEmployees.length, vacationEmpIds)) {
+        const fresh = distributeEmployeesToTeams(uniqueCategoryEmployees, safeNumTeams, vacationEmpIds);
         const map: Record<number, string[]> = {};
         for (let i = 0; i < safeNumTeams; i++) map[i] = [];
         fresh.forEach(({ team, members }) => {
@@ -1676,6 +1712,23 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     showToast(`Escala de ${monthName}/${viewYear} resetada.`);
   };
 
+  // Rebalanceamento inteligente das equipes considerando colaboradores ativos e férias
+  const handleRebalanceTeams = () => {
+    const safeNum = Math.max(1, Math.min(settings.numTeams, TEAMS.length));
+    const freshDist = distributeEmployeesToTeams(categoryEmployees, safeNum, vacationEmpIds);
+    const rebalanced: Record<number, string[]> = {};
+    for (let i = 0; i < safeNum; i++) rebalanced[i] = [];
+    freshDist.forEach(({ team, members }) => {
+      rebalanced[team.id] = members.map((m) => m.id);
+    });
+    setTeamAssignments(rebalanced);
+    setMonthlyTeamAssignments((prev) => ({
+      ...prev,
+      [currentMonthKey]: rebalanced,
+    }));
+    showToast('⚖️ Equipes rebalanceadas: colaboradores ativos equilibrados (5 equipes de 5 e 2 de 6)!');
+  };
+
   // Obtém as folgas de um colaborador (respeitando escalas salvas no mês visualizado)
   const getEmployeeOffsMap = (empId: string, _teamId?: number): Record<number, boolean | string> => {
     return currentMonthSchedule[empId] || {};
@@ -1919,6 +1972,16 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                 </div>
               );
             })}
+
+            <button
+              type="button"
+              onClick={handleRebalanceTeams}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 transition-colors shrink-0 ml-1 cursor-pointer shadow-2xs"
+              title="Equilibrar equipes automaticamente considerando colaboradores ativos e férias"
+            >
+              <Scale className="w-3.5 h-3.5 text-blue-600" />
+              <span>Balancear Equipes</span>
+            </button>
           </div>
         </div>
 

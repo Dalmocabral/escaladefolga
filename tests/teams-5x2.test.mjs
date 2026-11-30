@@ -287,3 +287,23 @@ test('continuidade na escala 5x2 intercalada não gera folgas consecutivas nem 3
     }
   }
 });
+
+test('distribuição inteligente equilibra colaboradores ativos (5 equipes de 5 e 2 de 6) com 3 férias em 40 colaboradores', () => {
+  const employees = Array.from({ length: 40 }, (_, index) => ({ id: `driver-${index}` }));
+  const vacationIds = ['driver-0', 'driver-16', 'driver-34'];
+  const teams = distributeEmployeesToTeams(employees, 7, vacationIds);
+
+  const activeSizes = teams.map(
+    ({ members }) => members.filter((m) => !vacationIds.includes(m.id)).length
+  );
+  const totalSizes = teams.map(({ members }) => members.length);
+
+  // Exatamente 5 equipes de 5 ativos e 2 equipes de 6 ativos (nenhuma equipe com 4!)
+  assert.equal(activeSizes.filter((s) => s === 5).length, 5);
+  assert.equal(activeSizes.filter((s) => s === 6).length, 2);
+  assert.equal(activeSizes.filter((s) => s === 4).length, 0);
+
+  // Diferença entre equipes é no máximo 1 (tanto ativo quanto total)
+  assert.ok(Math.max(...totalSizes) - Math.min(...totalSizes) <= 1);
+  assert.ok(Math.max(...activeSizes) - Math.min(...activeSizes) <= 1);
+});
