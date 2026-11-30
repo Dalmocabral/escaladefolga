@@ -1873,6 +1873,26 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
   }, [categoryEmployees, leaves, selectedDateStr, selectedDayForMetrics, employeeTeamMap, currentMonthSchedule, isCurrentMonthGenerated, settings]);
   const totalAtivosHoje = ativosTodayList.length;
 
+  // 7. Contagem de Colaboradores no Trabalho para Cada Dia do Mês Visualizado
+  const workingCountByDay = useMemo(() => {
+    const counts: Record<number, number> = {};
+    dateColumns.forEach((col) => {
+      let count = 0;
+      categoryEmployees.forEach((emp) => {
+        const hasLeave = getDayLeave(emp.id, col.fullDate);
+        if (hasLeave) return;
+        const team = employeeTeamMap.get(emp.id) || TEAMS[0];
+        const offs = getEmployeeOffsMap(emp.id, team.id);
+        const val = offs[col.dayNumber];
+        if (!val || val === 'TRABALHO') {
+          count++;
+        }
+      });
+      counts[col.dayNumber] = count;
+    });
+    return counts;
+  }, [dateColumns, categoryEmployees, leaves, employeeTeamMap, currentMonthSchedule, isCurrentMonthGenerated, settings]);
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 antialiased p-4 sm:p-8 flex flex-col font-sans">
       <div className="max-w-[1650px] w-full mx-auto space-y-4">
@@ -2117,8 +2137,12 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                     </th>
 
                     {/* Coluna 3: Colaborador */}
-                    <th className="sticky left-[160px] z-20 bg-slate-50 border-r border-slate-200 py-3 px-4 text-left font-bold text-[11px] text-slate-600 uppercase tracking-wider min-w-[240px] shadow-xs">
-                      Colaborador (Clique p/ Opções / Férias)
+                    <th className="sticky left-[160px] z-20 bg-slate-50 border-r border-slate-200 py-2.5 px-4 text-left font-bold text-[11px] text-slate-600 uppercase tracking-wider min-w-[240px] shadow-xs">
+                      <div>Colaborador (Clique p/ Opções / Férias)</div>
+                      <div className="text-[9px] font-semibold text-emerald-700 normal-case flex items-center gap-1 mt-0.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+                        <span>Nº no trabalho indicado abaixo da data</span>
+                      </div>
                     </th>
 
                     {/* Colunas de Datas do Mês Visualizado */}
@@ -2128,6 +2152,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                         viewMonth === todayMonth &&
                         viewYear === todayYear;
                       const isSelected = col.dayNumber === selectedDayForMetrics;
+                      const workingCount = workingCountByDay[col.dayNumber] ?? 0;
 
                       return (
                         <th
@@ -2144,7 +2169,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                               ? 'bg-amber-50/50 text-amber-900'
                               : 'bg-slate-50 text-slate-700'
                           }`}
-                          title={`Clique para selecionar este dia (${col.dd}/${String(viewMonth + 1).padStart(2, '0')})${isToday ? ' - HOJE' : ''}`}
+                          title={`Clique para selecionar este dia (${col.dd}/${String(viewMonth + 1).padStart(2, '0')})${isToday ? ' - HOJE' : ''} • ${workingCount} colaborador(es) trabalhando`}
                         >
                           {isToday && (
                             <span className="block text-[8px] font-black uppercase text-white bg-blue-600 rounded px-1 mb-0.5 leading-tight shadow-2xs">
@@ -2164,6 +2189,22 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                             }`}
                           >
                             {col.dd}
+                          </div>
+
+                          {/* Quantidade de Colaboradores no Trabalho */}
+                          <div className="mt-1 flex items-center justify-center">
+                            <span
+                              className={`inline-flex items-center justify-center text-[10px] font-black px-1.5 py-0.5 rounded-md shadow-2xs transition-all ${
+                                isToday
+                                  ? 'bg-blue-600 text-white'
+                                  : isSelected
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                              }`}
+                              title={`${workingCount} colaboradores trabalhando no dia ${col.dd}`}
+                            >
+                              {workingCount}
+                            </span>
                           </div>
                         </th>
                       );

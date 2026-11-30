@@ -260,6 +260,48 @@ export async function exportScheduleToExcel(params: {
     });
   });
 
+  // Linha de Total Trabalhando por Dia no Excel
+  const totalRow = worksheet.getRow(currentRowIdx);
+  totalRow.height = 22;
+
+  const emptyCell1 = totalRow.getCell(1);
+  emptyCell1.value = '';
+  emptyCell1.border = borderAll;
+  emptyCell1.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F5E9' } };
+
+  const labelCell = totalRow.getCell(2);
+  labelCell.value = 'Total Trabalhando';
+  labelCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1B5E20' } };
+  labelCell.alignment = { vertical: 'middle', horizontal: 'right' };
+  labelCell.border = borderAll;
+  labelCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F5E9' } };
+
+  dateColumns.forEach((col, idx) => {
+    const colIndex = 3 + idx;
+    const cCell = totalRow.getCell(colIndex);
+    let count = 0;
+    distributedTeams.forEach(({ members }) => {
+      members.forEach((emp) => {
+        const empOffs = schedule[emp.id] || {};
+        const empActiveLeave = leaves.find(
+          (l) => l.employeeId === emp.id && col.fullDate >= l.startDate && col.fullDate <= l.endDate
+        );
+        if (empActiveLeave) return;
+        const val = empOffs[col.dayNumber];
+        const isOff = val === true || val === 'FOLGA';
+        const isSpecial = typeof val === 'string' && val !== 'FOLGA' && val !== 'TRABALHO';
+        if (!isOff && !isSpecial) {
+          count++;
+        }
+      });
+    });
+    cCell.value = count;
+    cCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1B5E20' } };
+    cCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    cCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F5E9' } };
+    cCell.border = borderAll;
+  });
+
   // Baixar Arquivo .xlsx
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
