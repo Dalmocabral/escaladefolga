@@ -568,9 +568,31 @@ export function getCalendarWeekIndex(year: number, month: number, day: number): 
 }
 
 /**
- * Determina a folga 5x2 conforme o par de dias escolhido e o modo fixo ou rotativo.
- * A rotação muda o par de cada equipe a cada semana; somente com as sete equipes
- * o conjunto garante exatamente duas equipes de folga e cinco em trabalho por dia.
+ * Matriz Base de 7 Dias para Escala 5x2 Rotativa com Folgas Intercaladas (7x7).
+ * Cada linha P0..P6 define os dois dias de folga (0 a 6) dentro do ciclo modular de 7 dias.
+ * Propriedades matemáticas rigorosamente comprovadas:
+ * 1. Cada linha tem exatamente 2 folgas e 5 dias de trabalho em todo ciclo de 7 dias.
+ * 2. Cada coluna tem exatamente 2 folgas e 5 dias de trabalho (cobertura constante).
+ * 3. Nas transições entre semanas e meses, NUNCA ocorrem folgas consecutivas (zero adjacências).
+ * 4. A sequência contínua de trabalho é estritamente <= 4 dias em todo o calendário.
+ */
+export const MODULAR_MATRIX_5X2: [number, number][] = [
+  [0, 2], // P0: folgas nos dias 0 e 2
+  [0, 3], // P1: folgas nos dias 0 e 3
+  [1, 4], // P2: folgas nos dias 1 e 4
+  [1, 5], // P3: folgas nos dias 1 e 5
+  [3, 6], // P4: folgas nos dias 3 e 6
+  [4, 6], // P5: folgas nos dias 4 e 6
+  [2, 5], // P6: folgas nos dias 2 e 5
+];
+
+export const ANCHOR_INTERLEAVED_5X2 = Date.UTC(2026, 11, 1); // 01/12/2026 (terça-feira)
+
+/**
+ * Determina a folga 5x2 conforme o estilo (consecutivo ou intercalado) e modo (fixo ou rotativo).
+ * - No regime consecutivo: ciclo semanal de 7 dias com 2 folgas seguidas.
+ * - No regime intercalado: ciclo modular 7x7 que garante rigorosamente 2 folgas a cada 7 dias,
+ *   máximo de 4 dias seguidos de trabalho e ZERO folgas consecutivas.
  */
 export function isTeamOff5x2(
   year: number,
@@ -580,12 +602,21 @@ export function isTeamOff5x2(
   rotationMode: RotationMode = 'weekly_rotation',
   offDayStyle: OffDayStyle = 'consecutive'
 ): boolean {
+  const dateUtc = new Date(Date.UTC(year, month, day));
+
+  if (offDayStyle === 'interleaved') {
+    const k = Math.floor((dateUtc.getTime() - ANCHOR_INTERLEAVED_5X2) / (24 * 3600 * 1000));
+    const semana = rotationMode === 'weekly_rotation' ? Math.floor(k / 7) : 0;
+    const diaDoCiclo = ((k % 7) + 7) % 7;
+    const padraoAtivo = (((teamId + semana) % 7) + 7) % 7;
+    const pair = MODULAR_MATRIX_5X2[padraoAtivo];
+    return diaDoCiclo === pair[0] || diaDoCiclo === pair[1];
+  }
+
+  const dow = dateUtc.getUTCDay();
   const weekIndex = rotationMode === 'weekly_rotation' ? getCalendarWeekIndex(year, month, day) : 0;
   const pairIdx = (((teamId + weekIndex) % 7) + 7) % 7;
-  const pair = offDayStyle === 'interleaved'
-    ? INTERLEAVED_PAIRS_5X2[pairIdx]
-    : ROTATION_PAIRS_5X2[pairIdx];
-  const dow = new Date(Date.UTC(year, month, day)).getUTCDay();
+  const pair = ROTATION_PAIRS_5X2[pairIdx];
   return pair[0] === dow || pair[1] === dow;
 }
 

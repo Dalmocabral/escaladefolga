@@ -260,7 +260,23 @@ export async function exportScheduleToExcel(params: {
     });
   });
 
-  // Linha de Total Trabalhando por Dia no Excel
+  const firstEmpRow = 2;
+  const lastEmpRow = currentRowIdx - 1;
+
+  const getColLetter = (colIdx: number): string => {
+    let letter = '';
+    let temp = colIdx;
+    while (temp > 0) {
+      const rem = (temp - 1) % 26;
+      letter = String.fromCharCode(65 + rem) + letter;
+      temp = Math.floor((temp - 1) / 26);
+    }
+    return letter;
+  };
+
+  // ----------------------------------------------------
+  // LINHA DE TOTAL TRABALHANDO (Fórmula Dinâmica COUNTBLANK)
+  // ----------------------------------------------------
   const totalRow = worksheet.getRow(currentRowIdx);
   totalRow.height = 22;
 
@@ -276,10 +292,33 @@ export async function exportScheduleToExcel(params: {
   labelCell.border = borderAll;
   labelCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F5E9' } };
 
+  // ----------------------------------------------------
+  // LINHA DE TOTAL FOLGANDO (Fórmula Dinâmica COUNTIF)
+  // ----------------------------------------------------
+  const folgaRow = worksheet.getRow(currentRowIdx + 1);
+  folgaRow.height = 22;
+
+  const emptyCell2 = folgaRow.getCell(1);
+  emptyCell2.value = '';
+  emptyCell2.border = borderAll;
+  emptyCell2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF3E0' } };
+
+  const labelCell2 = folgaRow.getCell(2);
+  labelCell2.value = 'Total Folgando';
+  labelCell2.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFE65100' } };
+  labelCell2.alignment = { vertical: 'middle', horizontal: 'right' };
+  labelCell2.border = borderAll;
+  labelCell2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF3E0' } };
+
   dateColumns.forEach((col, idx) => {
     const colIndex = 3 + idx;
+    const colLetter = getColLetter(colIndex);
     const cCell = totalRow.getCell(colIndex);
-    let count = 0;
+    const fCell = folgaRow.getCell(colIndex);
+
+    let countWorking = 0;
+    let countOff = 0;
+
     distributedTeams.forEach(({ members }) => {
       members.forEach((emp) => {
         const empOffs = schedule[emp.id] || {};
@@ -291,15 +330,31 @@ export async function exportScheduleToExcel(params: {
         const isOff = val === true || val === 'FOLGA';
         const isSpecial = typeof val === 'string' && val !== 'FOLGA' && val !== 'TRABALHO';
         if (!isOff && !isSpecial) {
-          count++;
+          countWorking++;
+        } else if (isOff) {
+          countOff++;
         }
       });
     });
-    cCell.value = count;
+
+    // Fórmulas dinâmicas do Excel com valor pré-calculado em fallback
+    cCell.value = {
+      formula: `COUNTBLANK(${colLetter}${firstEmpRow}:${colLetter}${lastEmpRow})`,
+      result: countWorking,
+    };
     cCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1B5E20' } };
     cCell.alignment = { vertical: 'middle', horizontal: 'center' };
     cCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F5E9' } };
     cCell.border = borderAll;
+
+    fCell.value = {
+      formula: `COUNTIF(${colLetter}${firstEmpRow}:${colLetter}${lastEmpRow}, "Folga")`,
+      result: countOff,
+    };
+    fCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFE65100' } };
+    fCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    fCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF3E0' } };
+    fCell.border = borderAll;
   });
 
   // Baixar Arquivo .xlsx

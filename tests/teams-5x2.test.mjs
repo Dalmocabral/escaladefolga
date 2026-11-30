@@ -53,8 +53,8 @@ test('sete equipes têm exatamente duas equipes de folga por dia e respeitam o m
   const expectedRuns = {
     'fixed/consecutive': 5,
     'weekly_rotation/consecutive': 6,
-    'fixed/interleaved': 3,
-    'weekly_rotation/interleaved': 3,
+    'fixed/interleaved': 4,
+    'weekly_rotation/interleaved': 4,
   };
 
   for (const offDayStyle of ['consecutive', 'interleaved']) {
@@ -267,8 +267,9 @@ test('continuidade na escala 5x2 intercalada não gera folgas consecutivas nem 3
     'interleaved'
   );
 
-  assert.equal(adjusted[2], true);
-  assert.equal(adjusted[3], false);
+  assert.equal(adjusted[1], true);
+  assert.equal(adjusted[2], false);
+  assert.equal(adjusted[3], true);
 
   for (let day = 1; day < 31; day++) {
     assert.ok(!(adjusted[day] && adjusted[day + 1]), `Dia ${day} e ${day + 1} não podem ser folgas consecutivas`);
@@ -306,4 +307,60 @@ test('distribuição inteligente equilibra colaboradores ativos (5 equipes de 5 
   // Diferença entre equipes é no máximo 1 (tanto ativo quanto total)
   assert.ok(Math.max(...totalSizes) - Math.min(...totalSizes) <= 1);
   assert.ok(Math.max(...activeSizes) - Math.min(...activeSizes) <= 1);
+});
+
+test('especificação técnica 5x2 rotativa intercalada: checklist de validação em Dezembro/2026', () => {
+  // 1. Cada fatia de 7 dias completos ([0:7], [7:14], [14:21], [21:28]) tem exatamente 2 folgas para todo colaborador
+  // 2. A maior sequência contínua de trabalho tem comprimento <= 4
+  // 3. Efetivo ativo trabalhando sempre entre 25 e 27 colaboradores por dia
+  // 4. Zero folgas consecutivas dentro ou entre semanas
+  const employees = Array.from({ length: 40 }, (_, index) => ({ id: `emp-${index}` }));
+  const vacationIds = ['emp-0', 'emp-1', 'emp-2']; // 3 em férias, 37 ativos
+  const teams = distributeEmployeesToTeams(employees, 7, vacationIds);
+
+  const activeEmployees = employees.filter((e) => !vacationIds.includes(e.id));
+  assert.equal(activeEmployees.length, 37);
+
+  for (let teamId = 0; teamId < 7; teamId++) {
+    const monthSchedule = [];
+    for (let day = 1; day <= 31; day++) {
+      monthSchedule.push(isOff(new Date(Date.UTC(2026, 11, day)), teamId, 'weekly_rotation', 'interleaved'));
+    }
+
+    // Fatias de 7 dias completos
+    assert.equal(monthSchedule.slice(0, 7).filter(Boolean).length, 2, `Equipe ${teamId} fatia 1-7`);
+    assert.equal(monthSchedule.slice(7, 14).filter(Boolean).length, 2, `Equipe ${teamId} fatia 8-14`);
+    assert.equal(monthSchedule.slice(14, 21).filter(Boolean).length, 2, `Equipe ${teamId} fatia 15-21`);
+    assert.equal(monthSchedule.slice(21, 28).filter(Boolean).length, 2, `Equipe ${teamId} fatia 22-28`);
+
+    // Zero folgas consecutivas
+    for (let i = 0; i < 30; i++) {
+      assert.ok(!(monthSchedule[i] && monthSchedule[i + 1]), `Equipe ${teamId} dias ${i + 1} e ${i + 2} folgas adjacentes`);
+    }
+
+    // Sequência máxima de trabalho <= 4
+    let streak = 0;
+    for (let i = 0; i < 31; i++) {
+      if (!monthSchedule[i]) {
+        streak++;
+        assert.ok(streak <= 4, `Equipe ${teamId} dia ${i + 1} ultrapassou 4 dias trabalhados seguidos (streak=${streak})`);
+      } else {
+        streak = 0;
+      }
+    }
+  }
+
+  // Cobertura diária com 37 ativos em Dezembro/2026
+  for (let day = 1; day <= 31; day++) {
+    const date = new Date(Date.UTC(2026, 11, day));
+    let workingCount = 0;
+    teams.forEach(({ team, members }) => {
+      const activeMembers = members.filter((m) => !vacationIds.includes(m.id));
+      const off = isOff(date, team.id, 'weekly_rotation', 'interleaved');
+      if (!off) {
+        workingCount += activeMembers.length;
+      }
+    });
+    assert.ok(workingCount >= 25 && workingCount <= 27, `Dia ${day}: trabalhando=${workingCount} fora da faixa 25-27`);
+  }
 });
