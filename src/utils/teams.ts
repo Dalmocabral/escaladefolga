@@ -575,14 +575,16 @@ export function getCalendarWeekIndex(year: number, month: number, day: number): 
  * 2. Cada coluna tem exatamente 2 folgas e 5 dias de trabalho (cobertura constante).
  * 3. Nas transições entre semanas e meses, NUNCA ocorrem folgas consecutivas (zero adjacências).
  * 4. A sequência contínua de trabalho é estritamente <= 4 dias em todo o calendário.
+ * 5. Trilhos adjacentes NUNCA compartilham os mesmos dias de folga em nenhuma semana,
+ *    garantindo que a cobertura diária fique travada entre floor(5N/7) e ceil(5N/7) para QUALQUER N!
  */
 export const MODULAR_MATRIX_5X2: [number, number][] = [
-  [0, 2], // P0: folgas nos dias 0 e 2
-  [0, 3], // P1: folgas nos dias 0 e 3
-  [1, 4], // P2: folgas nos dias 1 e 4
-  [1, 5], // P3: folgas nos dias 1 e 5
-  [3, 6], // P4: folgas nos dias 3 e 6
-  [4, 6], // P5: folgas nos dias 4 e 6
+  [0, 3], // P0: folgas nos dias 0 e 3
+  [1, 4], // P1: folgas nos dias 1 e 4
+  [2, 6], // P2: folgas nos dias 2 e 6
+  [3, 5], // P3: folgas nos dias 3 e 5
+  [0, 4], // P4: folgas nos dias 0 e 4
+  [1, 6], // P5: folgas nos dias 1 e 6
   [2, 5], // P6: folgas nos dias 2 e 5
 ];
 

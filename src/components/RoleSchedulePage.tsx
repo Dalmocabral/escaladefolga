@@ -278,37 +278,6 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     }
   }, [monthlyOffDayStyles, storageKeyMonthlyOffDayStyles]);
 
-  // Equipes por mês (sanitizado contra dados antigos corrompidos no localStorage)
-  const [monthlyTeamAssignments, setMonthlyTeamAssignments] = useState<Record<string, Record<number, string[]>>>(() => {
-    try {
-      const saved = localStorage.getItem(storageKeyMonthlyTeams);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') {
-          const safe: Record<string, Record<number, string[]>> = {};
-          const numT = isMotorista ? 6 : categoryEmployees.length >= 20 ? 6 : 3;
-          Object.entries(parsed).forEach(([mKey, ass]) => {
-            if (isTeamDistributionBalanced(ass as any, numT, categoryEmployees.length)) {
-              safe[mKey] = ass as Record<number, string[]>;
-            }
-          });
-          return safe;
-        }
-      }
-    } catch (e) {
-      console.error('Erro ao ler divisões de equipes mensais:', e);
-    }
-    return {};
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(storageKeyMonthlyTeams, JSON.stringify(monthlyTeamAssignments));
-    } catch (e) {
-      console.error('Erro ao salvar divisões de equipes mensais:', e);
-    }
-  }, [monthlyTeamAssignments, storageKeyMonthlyTeams]);
-
   // 1. Settings state (carrega do banco local ou inicia padrão)
   const [settings, setSettings] = useState<CategoryScheduleSettings>(() => {
     try {
@@ -316,11 +285,18 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && parsed.scaleType && parsed.numTeams) {
-          // Se for motorista ou 20+ colaboradores e estiver com menos de 6 equipes, atualiza para 6
+          // Na escala 5x2 rotativa/intercalada, mantém sempre os 7 trilhos de rotação
+          if (parsed.scaleType === '5x2' && parsed.offDayStyle === 'interleaved' && parsed.numTeams < 7) {
+            return {
+              ...parsed,
+              numTeams: 7,
+            };
+          }
+          // Se for motorista ou 20+ colaboradores e estiver com menos de 6 equipes, atualiza para 6 (ou 7 se 5x2)
           if ((isMotorista || categoryEmployees.length >= 20) && parsed.numTeams < 6) {
             return {
               ...parsed,
-              numTeams: 6,
+              numTeams: parsed.scaleType === '5x2' ? 7 : 6,
             };
           }
           return parsed;
@@ -344,9 +320,40 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     }
   }, [settings, storageKeySettings]);
 
-  // 2. Divisão e Alocação Flexível de Equipes (Permite qualquer tamanho por equipe, ex: 4 e 2)
+  // Equipes por mês (sanitizado contra dados antigos corrompidos no localStorage)
+  const [monthlyTeamAssignments, setMonthlyTeamAssignments] = useState<Record<string, Record<number, string[]>>>(() => {
+    try {
+      const saved = localStorage.getItem(storageKeyMonthlyTeams);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          const safe: Record<string, Record<number, string[]>> = {};
+          const numT = settings.numTeams;
+          Object.entries(parsed).forEach(([mKey, ass]) => {
+            if (isTeamDistributionBalanced(ass as any, numT, categoryEmployees.length)) {
+              safe[mKey] = ass as Record<number, string[]>;
+            }
+          });
+          return safe;
+        }
+      }
+    } catch (e) {
+      console.error('Erro ao ler divisões de equipes mensais:', e);
+    }
+    return {};
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKeyMonthlyTeams, JSON.stringify(monthlyTeamAssignments));
+    } catch (e) {
+      console.error('Erro ao salvar divisões de equipes mensais:', e);
+    }
+  }, [monthlyTeamAssignments, storageKeyMonthlyTeams]);
+
+  // 2. Divisão e Alocação Flexível de Equipes (Permite qualquer tamanho por equipe mantendo equilíbrio de trilhos)
   const [teamAssignments, setTeamAssignments] = useState<Record<number, string[]>>(() => {
-    const initialNumTeams = isMotorista ? 7 : categoryEmployees.length >= 20 ? 6 : 3;
+    const initialNumTeams = settings.numTeams;
     try {
       const saved = localStorage.getItem(storageKeyTeamAssignments);
       if (saved) {

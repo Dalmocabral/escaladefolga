@@ -207,7 +207,7 @@ test('40 colaboradores em sete equipes e três férias mantêm entre 25 e 30 dis
   assert.equal(new Set(vacationTeamIds).size, 3);
   const expectedRanges = {
     consecutive: { scheduled: [28, 30], available: [25, 30] },
-    interleaved: { scheduled: [28, 30], available: [25, 30] },
+    interleaved: { scheduled: [28, 29], available: [25, 29] },
   };
 
   for (const offDayStyle of ['consecutive', 'interleaved']) {
@@ -269,7 +269,8 @@ test('continuidade na escala 5x2 intercalada não gera folgas consecutivas nem 3
 
   assert.equal(adjusted[1], true);
   assert.equal(adjusted[2], false);
-  assert.equal(adjusted[3], true);
+  assert.equal(adjusted[3], false);
+  assert.equal(adjusted[4], true);
 
   for (let day = 1; day < 31; day++) {
     assert.ok(!(adjusted[day] && adjusted[day + 1]), `Dia ${day} e ${day + 1} não podem ser folgas consecutivas`);
@@ -350,7 +351,7 @@ test('especificação técnica 5x2 rotativa intercalada: checklist de validaçã
     }
   }
 
-  // Cobertura diária com 37 ativos em Dezembro/2026
+  // Cobertura diária cravada entre floor(5*37/7)=26 e ceil(5*37/7)=27 em Dezembro/2026
   for (let day = 1; day <= 31; day++) {
     const date = new Date(Date.UTC(2026, 11, day));
     let workingCount = 0;
@@ -361,21 +362,27 @@ test('especificação técnica 5x2 rotativa intercalada: checklist de validaçã
         workingCount += activeMembers.length;
       }
     });
-    assert.ok(workingCount >= 25 && workingCount <= 27, `Dia ${day}: trabalhando=${workingCount} fora da faixa 25-27`);
+    assert.ok(workingCount >= 26 && workingCount <= 27, `Dia ${day}: trabalhando=${workingCount} fora da faixa estrita 26-27`);
   }
 });
 
-test('escala 5x2 rotativa intercalada funciona perfeitamente para setores menores (25, 20, 19, 11, 10, 9 colaboradores)', () => {
+test('escala 5x2 rotativa intercalada garante estabilidade estrita [floor(5N/7), ceil(5N/7)] para qualquer N', () => {
   const cases = [
-    { total: 25, vacCount: 2, minWork: 15, maxWork: 17 }, // 23 ativos -> trab 15 a 17 (média 16.4)
-    { total: 20, vacCount: 2, minWork: 12, maxWork: 14 }, // 18 ativos -> trab 12 a 14 (média 12.9)
-    { total: 19, vacCount: 2, minWork: 11, maxWork: 13 }, // 17 ativos -> trab 11 a 13 (média 12.1)
-    { total: 11, vacCount: 1, minWork: 6,  maxWork: 8 },  // 10 ativos -> trab 6 a 8 (média 7.1)
-    { total: 10, vacCount: 1, minWork: 5,  maxWork: 7 },  // 9 ativos  -> trab 5 a 7 (média 6.4)
-    { total: 9,  vacCount: 1, minWork: 5,  maxWork: 6 },  // 8 ativos  -> trab 5 a 6 (média 5.7)
+    { total: 25, vacCount: 2 }, // 23 ativos -> trab sempre 16 ou 17
+    { total: 20, vacCount: 2 }, // 18 ativos -> trab sempre 12 ou 13
+    { total: 19, vacCount: 2 }, // 17 ativos -> trab sempre 12 ou 13
+    { total: 11, vacCount: 1 }, // 10 ativos -> trab sempre 7 ou 8
+    { total: 10, vacCount: 1 }, // 9 ativos  -> trab sempre 6 ou 7
+    { total: 9,  vacCount: 1 }, // 8 ativos  -> trab sempre 5 ou 6
+    { total: 7,  vacCount: 0 }, // 7 ativos  -> trab sempre 5
+    { total: 5,  vacCount: 0 }, // 5 ativos  -> trab sempre 3 ou 4
   ];
 
   for (const c of cases) {
+    const activeTotal = c.total - c.vacCount;
+    const minExpected = Math.floor((5 * activeTotal) / 7);
+    const maxExpected = Math.ceil((5 * activeTotal) / 7);
+
     const emps = Array.from({ length: c.total }, (_, i) => ({ id: `colab-${i}` }));
     const vacIds = emps.slice(0, c.vacCount).map((e) => e.id);
     const teams = distributeEmployeesToTeams(emps, 7, vacIds);
@@ -389,7 +396,7 @@ test('escala 5x2 rotativa intercalada funciona perfeitamente para setores menore
       `Total ${c.total}: ativos desbalanceados`
     );
 
-    // Validação diária em Dezembro/2026
+    // Validação diária em Dezembro/2026: oscilação máxima estrita de 1 colaborador
     for (let day = 1; day <= 31; day++) {
       const date = new Date(Date.UTC(2026, 11, day));
       let workingCount = 0;
@@ -399,8 +406,8 @@ test('escala 5x2 rotativa intercalada funciona perfeitamente para setores menore
         if (!off) workingCount += activeMembers.length;
       });
       assert.ok(
-        workingCount >= c.minWork && workingCount <= c.maxWork,
-        `Total ${c.total}, dia ${day}: trabalhando=${workingCount} fora da faixa [${c.minWork}, ${c.maxWork}]`
+        workingCount >= minExpected && workingCount <= maxExpected,
+        `Total ${c.total} (${activeTotal} ativos), dia ${day}: trabalhando=${workingCount} fora da faixa estrita [${minExpected}, ${maxExpected}]`
       );
     }
   }

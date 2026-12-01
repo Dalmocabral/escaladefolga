@@ -481,7 +481,7 @@ function computeCategoryRow(
   let fallbackSchedule: Record<string, Record<number, boolean>> | null = null;
   if (!monthSchedule) {
     let scaleType: ScaleType = roleName.toLowerCase() === 'motorista' ? '5x2' : '5x1';
-    let numTeams = roleName.toLowerCase() === 'motorista' ? 6 : catEmployees.length >= 20 ? 6 : 3;
+    let numTeams = scaleType === '5x2' ? 7 : catEmployees.length >= 20 ? 6 : 3;
     let rotationMode: 'fixed' | 'weekly_rotation' | undefined;
     let offDayStyle: OffDayStyle = 'consecutive';
     let customTeamOffDays: Record<number, number> | undefined;
