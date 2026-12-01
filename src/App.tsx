@@ -310,6 +310,41 @@ export default function App() {
     void db.syncEmployees(nextEmployees).catch((e) => console.error('Erro ao sincronizar colaborador:', e));
   };
 
+  const handleImportEmployees = (batch: Omit<Employee, 'id'>[]): number => {
+    const existingKeys = new Set(
+      employees.map(
+        (e) => `${e.shiftId}_${e.role.toLowerCase()}_${e.registration.trim().toUpperCase()}`
+      )
+    );
+    const existingNames = new Set(
+      employees.map(
+        (e) => `${e.shiftId}_${e.role.toLowerCase()}_${e.name.trim().toLowerCase()}`
+      )
+    );
+
+    const baseTime = Date.now();
+    const toAdd: Employee[] = [];
+
+    batch.forEach((item, idx) => {
+      const regKey = `${item.shiftId}_${item.role.toLowerCase()}_${item.registration.trim().toUpperCase()}`;
+      const nameKey = `${item.shiftId}_${item.role.toLowerCase()}_${item.name.trim().toLowerCase()}`;
+      if (existingKeys.has(regKey) || existingNames.has(nameKey)) return;
+      existingKeys.add(regKey);
+      existingNames.add(nameKey);
+      toAdd.push({
+        ...item,
+        id: `${baseTime}_${idx}`,
+      });
+    });
+
+    if (toAdd.length === 0) return 0;
+
+    const nextEmployees = [...toAdd, ...employees];
+    setEmployees(nextEmployees);
+    void db.syncEmployees(nextEmployees).catch((e) => console.error('Erro ao sincronizar importação:', e));
+    return toAdd.length;
+  };
+
   const handleDeleteEmployee = (id: string) => {
     const emp = employees.find((e) => e.id === id);
     const empName = emp ? emp.name : 'este colaborador';
@@ -350,6 +385,7 @@ export default function App() {
         onBack={() => setSelectedShiftId(null)}
         employees={employees}
         onAddEmployee={handleAddEmployee}
+        onImportEmployees={handleImportEmployees}
         onDeleteEmployee={handleDeleteEmployee}
         onReorderEmployees={handleReorderCategoryEmployees}
         syncTick={syncTick}

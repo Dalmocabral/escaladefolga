@@ -12,6 +12,7 @@ interface ShiftPageProps {
   onBack: () => void;
   employees: Employee[];
   onAddEmployee: (emp: Omit<Employee, 'id'>) => void;
+  onImportEmployees?: (emps: Omit<Employee, 'id'>[]) => number;
   onDeleteEmployee: (id: string) => void;
   onReorderEmployees?: (newEmployees: Employee[]) => void;
   syncTick?: number;
@@ -49,6 +50,7 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
   onBack,
   employees,
   onAddEmployee,
+  onImportEmployees,
   onDeleteEmployee,
   onReorderEmployees,
   syncTick = 0,
@@ -64,6 +66,7 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
         onBack={() => setActiveCardId(null)}
         employees={employees}
         onAddEmployee={onAddEmployee}
+        onImportEmployees={onImportEmployees}
         onDeleteEmployee={onDeleteEmployee}
       />
     );
