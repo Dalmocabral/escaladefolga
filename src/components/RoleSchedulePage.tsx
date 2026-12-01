@@ -24,6 +24,7 @@ import {
 } from '../utils/teams';
 import { exportScheduleToExcel } from '../utils/exportToExcel';
 import { getDefaultLeavesForRole } from '../utils/staffing';
+import { db } from '../services/database';
 import { MONTH_NAMES, DAY_NAMES } from '../constants';
 import { MetricsPanel } from './schedule/MetricsPanel';
 import { VacationList } from './schedule/VacationList';
@@ -62,6 +63,7 @@ interface RoleSchedulePageProps {
   onGoToRegistration: () => void;
   employees: Employee[];
   onReorderEmployees?: (newEmployees: Employee[]) => void;
+  syncTick?: number;
 }
 
 interface DayColumn {
@@ -168,6 +170,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
   onGoToRegistration,
   employees,
   onReorderEmployees,
+  syncTick = 0,
 }) => {
   // Chaves do banco de dados local (localStorage) por turno e setor
   const storageKeySchedules = `escala_db_schedules_v4_${shift.id}_${roleName.replace(/\s+/g, '_')}`;
@@ -218,14 +221,29 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     return getDefaultLeavesForRole(shift.id, roleName, categoryEmployees);
   });
 
-  // Salva afastamentos no banco local
+  const lastSyncedLeavesRef = useRef<string | null>(null);
+  const lastSyncedConfigRef = useRef<string | null>(null);
+  const lastSyncedMonthsRef = useRef<Record<string, string> | null>(null);
+
+  // Salva afastamentos no banco local e sincroniza com nuvem/servidor quando houver alteração real
   useEffect(() => {
+    const serialized = JSON.stringify(leaves);
     try {
-      localStorage.setItem(storageKeyLeaves, JSON.stringify(leaves));
+      localStorage.setItem(storageKeyLeaves, serialized);
     } catch (e) {
       console.error('Erro ao salvar afastamentos no banco local:', e);
     }
-  }, [leaves, storageKeyLeaves]);
+    if (lastSyncedLeavesRef.current === null) {
+      lastSyncedLeavesRef.current = serialized;
+      return;
+    }
+    if (serialized !== lastSyncedLeavesRef.current) {
+      lastSyncedLeavesRef.current = serialized;
+      void db
+        .syncRoleLeaves(shift.id, roleName, leaves)
+        .catch((e) => console.error('Erro ao sincronizar afastamentos:', e));
+    }
+  }, [leaves, storageKeyLeaves, shift.id, roleName]);
 
   // IDs dos colaboradores com férias no mês visualizado
   const vacationEmpIds = useMemo(() => {
@@ -610,14 +628,135 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     };
   });
 
-  // Salva no banco de dados local (localStorage) sempre que qualquer folga ou escala mudar
+  // Salva no banco de dados local (localStorage) e sincroniza meses modificados com nuvem/servidor
   useEffect(() => {
     try {
       localStorage.setItem(storageKeySchedules, JSON.stringify(monthlySchedules));
     } catch (e) {
       console.error('Erro ao persistir escalas no banco local:', e);
     }
-  }, [monthlySchedules, storageKeySchedules]);
+
+    if (lastSyncedMonthsRef.current === null) {
+      const initialMap: Record<string, string> = {};
+      Object.entries(monthlySchedules).forEach(([mKey, mData]) => {
+        initialMap[mKey] = JSON.stringify(mData);
+      });
+      lastSyncedMonthsRef.current = initialMap;
+      return;
+    }
+
+    Object.entries(monthlySchedules).forEach(([mKey, mData]) => {
+      const serialized = JSON.stringify(mData);
+      if (lastSyncedMonthsRef.current![mKey] !== serialized) {
+        lastSyncedMonthsRef.current![mKey] = serialized;
+        void db
+          .syncMonthlySchedule(shift.id, roleName, mKey, mData)
+          .catch((e) => console.error(`Erro ao sincronizar escala ${mKey}:`, e));
+      }
+    });
+  }, [monthlySchedules, storageKeySchedules, shift.id, roleName]);
+
+  // Sincroniza configurações e divisão de equipes com nuvem/servidor quando houver alteração real
+  useEffect(() => {
+    const configPayload = {
+      settings,
+      teamAssignments,
+      monthlyTeamAssignments,
+      monthlyScaleTypes,
+      monthlyOffDayStyles,
+    };
+    const serialized = JSON.stringify(configPayload);
+    if (lastSyncedConfigRef.current === null) {
+      lastSyncedConfigRef.current = serialized;
+      return;
+    }
+    if (serialized !== lastSyncedConfigRef.current) {
+      lastSyncedConfigRef.current = serialized;
+      void db
+        .syncRoleConfig(shift.id, roleName, configPayload)
+        .catch((e) => console.error('Erro ao sincronizar configurações do setor:', e));
+    }
+  }, [
+    settings,
+    teamAssignments,
+    monthlyTeamAssignments,
+    monthlyScaleTypes,
+    monthlyOffDayStyles,
+    shift.id,
+    roleName,
+  ]);
+
+  // Carrega alterações remotas do setor ao abrir ou quando syncTick atualizar
+  useEffect(() => {
+    if (!db.isCloudEnabled()) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const changed = await db.pullRoleIntoLocalCache(shift.id, roleName);
+        if (cancelled || !changed) return;
+
+        const readJson = <T,>(k: string): T | null => {
+          const raw = localStorage.getItem(k);
+          if (!raw) return null;
+          try {
+            return JSON.parse(raw) as T;
+          } catch {
+            return null;
+          }
+        };
+
+        const remoteLeaves = readJson<EmployeeLeave[]>(storageKeyLeaves);
+        const remoteSettings = readJson<CategoryScheduleSettings>(storageKeySettings);
+        const remoteTeams = readJson<Record<number, string[]>>(storageKeyTeamAssignments);
+        const remoteMonthlyTeams = readJson<Record<string, Record<number, string[]>>>(storageKeyMonthlyTeams);
+        const remoteMonthlyScales = readJson<Record<string, ScaleType>>(storageKeyMonthlyScales);
+        const remoteMonthlyStyles = readJson<Record<string, OffDayStyle>>(storageKeyMonthlyOffDayStyles);
+        const remoteSchedules = readJson<Record<string, Record<string, Record<number, boolean | string>>>>(
+          storageKeySchedules
+        );
+
+        if (remoteLeaves && Array.isArray(remoteLeaves)) {
+          lastSyncedLeavesRef.current = JSON.stringify(remoteLeaves);
+          setLeaves(remoteLeaves);
+        }
+
+        const nextSettings = remoteSettings || settings;
+        const nextTeams = remoteTeams || teamAssignments;
+        const nextMonthlyTeams = remoteMonthlyTeams || monthlyTeamAssignments;
+        const nextMonthlyScales = remoteMonthlyScales || monthlyScaleTypes;
+        const nextMonthlyStyles = remoteMonthlyStyles || monthlyOffDayStyles;
+
+        lastSyncedConfigRef.current = JSON.stringify({
+          settings: nextSettings,
+          teamAssignments: nextTeams,
+          monthlyTeamAssignments: nextMonthlyTeams,
+          monthlyScaleTypes: nextMonthlyScales,
+          monthlyOffDayStyles: nextMonthlyStyles,
+        });
+
+        if (remoteSettings) setSettings(remoteSettings);
+        if (remoteTeams) setTeamAssignments(remoteTeams);
+        if (remoteMonthlyTeams) setMonthlyTeamAssignments(remoteMonthlyTeams);
+        if (remoteMonthlyScales) setMonthlyScaleTypes(remoteMonthlyScales);
+        if (remoteMonthlyStyles) setMonthlyOffDayStyles(remoteMonthlyStyles);
+
+        if (remoteSchedules && typeof remoteSchedules === 'object') {
+          const map: Record<string, string> = {};
+          Object.entries(remoteSchedules).forEach(([k, v]) => {
+            map[k] = JSON.stringify(v);
+          });
+          lastSyncedMonthsRef.current = map;
+          setMonthlySchedules(remoteSchedules);
+        }
+      } catch (err) {
+        console.error('Erro ao buscar dados remotos do setor:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shift.id, roleName, syncTick]);
 
   // Escala e regime efetivo do mês visualizado
   const currentMonthSchedule = monthlySchedules[currentMonthKey] || {};

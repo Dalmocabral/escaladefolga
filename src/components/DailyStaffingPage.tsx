@@ -5,6 +5,7 @@ import {
   saveStaffingOverrides,
   type StaffingRowData,
 } from '../utils/staffing';
+import { db } from '../services/database';
 import { exportDailyStaffingToExcel } from '../utils/exportDailyStaffingExcel';
 import {
   ArrowLeft,
@@ -24,6 +25,8 @@ interface DailyStaffingPageProps {
   onSelectShift?: (newShift: ShiftConfig) => void;
   onBack: () => void;
   employees: Employee[];
+  syncTick?: number;
+  onRefreshCloud?: () => void;
   onGoToRoleSchedule?: (roleName: string) => void;
 }
 
@@ -33,6 +36,8 @@ export const DailyStaffingPage: React.FC<DailyStaffingPageProps> = ({
   onSelectShift,
   onBack,
   employees,
+  syncTick = 0,
+  onRefreshCloud,
   onGoToRoleSchedule,
 }) => {
   // Data selecionada (Padrão: Data Atual / Hoje)
@@ -51,6 +56,11 @@ export const DailyStaffingPage: React.FC<DailyStaffingPageProps> = ({
   // key: `${categoryKey}_solicitado` ou `${categoryKey}_antec`
   const [editOverrides, setEditOverrides] = useState<Record<string, number>>({});
 
+  useEffect(() => {
+    onRefreshCloud?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Colaborador / Categoria selecionada para visualização detalhada no Modal
   const [selectedCategoryDetails, setSelectedCategoryDetails] = useState<StaffingRowData | null>(null);
 
@@ -61,6 +71,10 @@ export const DailyStaffingPage: React.FC<DailyStaffingPageProps> = ({
     const d = String(selectedDate.getDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
   }, [selectedDate]);
+
+  useEffect(() => {
+    setEditOverrides({});
+  }, [syncTick, dateStr, currentShift.id]);
 
   // Formatação amigável para exibição
   const formattedDisplayDate = useMemo(() => {
@@ -155,7 +169,7 @@ export const DailyStaffingPage: React.FC<DailyStaffingPageProps> = ({
     );
 
     return { rows: updatedRows, totals: updatedTotals };
-  }, [currentShift, selectedDate, employees, editOverrides]);
+  }, [currentShift, selectedDate, employees, editOverrides, syncTick]);
 
   // Manipulador de edição de Solicitado e Antec
   const handleUpdateOverride = (categoryKey: string, field: 'sol' | 'ant', value: number) => {
@@ -165,10 +179,13 @@ export const DailyStaffingPage: React.FC<DailyStaffingPageProps> = ({
       [`${categoryKey}_${field}`]: safeVal,
     }));
 
-    // Persiste no localStorage
+    // Persiste no localStorage e sincroniza com o banco compartilhado
     const currentSol = field === 'sol' ? safeVal : (editOverrides[`${categoryKey}_sol`] ?? rows.find((r) => r.key === categoryKey)?.solicitado ?? 0);
     const currentAnt = field === 'ant' ? safeVal : (editOverrides[`${categoryKey}_ant`] ?? rows.find((r) => r.key === categoryKey)?.antec ?? 0);
     saveStaffingOverrides(currentShift.id, dateStr, categoryKey, currentSol, currentAnt);
+    void db
+      .syncDailyStaffingInput(currentShift.id, dateStr, categoryKey, currentSol, currentAnt)
+      .catch((e) => console.error('Erro ao sincronizar efetivo diário:', e));
   };
 
   // Exportar para Excel
