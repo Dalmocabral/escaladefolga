@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { ShiftConfig, ShiftId, Employee } from './types';
 import { ShiftPage } from './components/ShiftPage';
-import { Clock, ArrowRight, Cloud, CloudOff, RefreshCw, UploadCloud } from 'lucide-react';
+import { Clock, ArrowRight } from 'lucide-react';
 import { db, STORAGE_KEY_EMPLOYEES } from './services/database';
 
 const SHIFT_CONFIGS: ShiftConfig[] = [
@@ -221,18 +221,8 @@ const INITIAL_EMPLOYEES: Employee[] = [
   { id: '91', name: 'Wilson Brandão', registration: '2112', role: 'Operador de Bloco', shiftId: 'noite' },
 ];
 
-export type CloudSyncState = 'local' | 'syncing' | 'synced' | 'error';
-
 export default function App() {
   const [selectedShiftId, setSelectedShiftId] = useState<ShiftId | null>(null);
-  const [syncState, setSyncState] = useState<CloudSyncState>(db.isCloudEnabled() ? 'syncing' : 'local');
-  const [syncMessage, setSyncMessage] = useState<string>(
-    db.getDriver() === 'supabase'
-      ? 'Conectando ao Supabase...'
-      : db.getDriver() === 'api'
-      ? 'Conectando ao SQLite...'
-      : 'Modo Local (sem nuvem)'
-  );
   const [syncTick, setSyncTick] = useState<number>(0);
 
   const [employees, setEmployees] = useState<Employee[]>(() => {
@@ -279,41 +269,14 @@ export default function App() {
 
   const pullFromCloud = useCallback(async () => {
     if (!db.isCloudEnabled()) return;
-    setSyncState('syncing');
-    const label = db.getDriver() === 'supabase' ? 'Supabase' : 'SQLite';
-    setSyncMessage(`Sincronizando com ${label}...`);
     try {
       const res = await db.pullAllIntoLocalCache(employees);
       if (res.employees && res.employees.length > 0) {
         setEmployees(res.employees);
       }
       setSyncTick((t) => t + 1);
-      setSyncState('synced');
-      setSyncMessage(
-        res.seededRemote
-          ? `${label}: dados iniciais enviados`
-          : `${label} conectado (multi-computador)`
-      );
     } catch (err) {
       console.error('Erro na sincronização com o banco:', err);
-      setSyncState('error');
-      setSyncMessage(`Offline / erro ao sincronizar ${label}`);
-    }
-  }, [employees]);
-
-  const pushLocalToCloud = useCallback(async () => {
-    if (!db.isCloudEnabled()) return;
-    setSyncState('syncing');
-    const label = db.getDriver() === 'supabase' ? 'Supabase' : 'SQLite';
-    setSyncMessage(`Enviando dados locais para ${label}...`);
-    try {
-      await db.pushAllFromLocalCache(employees);
-      setSyncState('synced');
-      setSyncMessage(`${label}: dados deste PC enviados!`);
-    } catch (err) {
-      console.error('Erro ao enviar dados para o banco:', err);
-      setSyncState('error');
-      setSyncMessage(`Falha ao enviar para ${label}`);
     }
   }, [employees]);
 
@@ -389,11 +352,8 @@ export default function App() {
         onAddEmployee={handleAddEmployee}
         onDeleteEmployee={handleDeleteEmployee}
         onReorderEmployees={handleReorderCategoryEmployees}
-        syncState={syncState}
-        syncMessage={syncMessage}
         syncTick={syncTick}
         onPullFromCloud={pullFromCloud}
-        onPushLocalToCloud={pushLocalToCloud}
       />
     );
   }
@@ -409,63 +369,11 @@ export default function App() {
       <div className="fixed inset-0 bg-slate-950/45 backdrop-blur-[2px] pointer-events-none" />
 
       <div className="relative z-10 max-w-5xl mx-auto w-full">
-        {/* Título + Status da Nuvem */}
-        <div className="text-center mb-10">
+        {/* Título */}
+        <div className="text-center mb-12">
           <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight drop-shadow-md">
             Escalas por Turno
           </h1>
-
-          {db.isCloudEnabled() ? (
-            <div className="mt-4 inline-flex flex-wrap items-center justify-center gap-2 bg-white/95 backdrop-blur-md px-3.5 py-2 rounded-2xl border border-white/60 shadow-lg text-xs">
-              <span
-                className={`inline-flex items-center gap-1.5 font-bold ${
-                  syncState === 'synced'
-                    ? 'text-emerald-700'
-                    : syncState === 'error'
-                    ? 'text-rose-700'
-                    : 'text-blue-700'
-                }`}
-              >
-                {syncState === 'error' ? (
-                  <CloudOff className="w-4 h-4" />
-                ) : (
-                  <Cloud className="w-4 h-4" />
-                )}
-                <span>{syncMessage}</span>
-              </span>
-
-              <button
-                type="button"
-                onClick={() => void pullFromCloud()}
-                disabled={syncState === 'syncing'}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition cursor-pointer disabled:opacity-50"
-                title="Buscar alterações feitas em outros computadores"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
-                <span>Atualizar</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (window.confirm('Enviar todos os dados salvos neste computador para o banco na nuvem?')) {
-                    void pushLocalToCloud();
-                  }
-                }}
-                disabled={syncState === 'syncing'}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold border border-blue-200 transition cursor-pointer disabled:opacity-50"
-                title="Enviar dados salvos localmente neste PC para o banco compartilhado"
-              >
-                <UploadCloud className="w-3.5 h-3.5" />
-                <span>Enviar dados deste PC</span>
-              </button>
-            </div>
-          ) : (
-            <div className="mt-3 inline-flex items-center gap-1.5 bg-white/90 px-3 py-1 rounded-xl text-[11px] font-semibold text-slate-600">
-              <CloudOff className="w-3.5 h-3.5" />
-              <span>Modo Local (navegador atual)</span>
-            </div>
-          )}
         </div>
 
         {/* 3 Cards */}

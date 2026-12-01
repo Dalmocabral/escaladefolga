@@ -1,11 +1,9 @@
 import React, { useState } from 'react';
 import type { ShiftConfig, Employee } from '../types';
-import type { CloudSyncState } from '../App';
 import { EmployeeRegistrationPage } from './EmployeeRegistrationPage';
 import { RoleSchedulePage } from './RoleSchedulePage';
 import { DailyStaffingPage } from './DailyStaffingPage';
-import { ArrowLeft, ChevronRight, UserPlus, BarChart3, Cloud, CloudOff, RefreshCw } from 'lucide-react';
-import { db } from '../services/database';
+import { ArrowLeft, ChevronRight, UserPlus, BarChart3 } from 'lucide-react';
 
 interface ShiftPageProps {
   shift: ShiftConfig;
@@ -16,11 +14,8 @@ interface ShiftPageProps {
   onAddEmployee: (emp: Omit<Employee, 'id'>) => void;
   onDeleteEmployee: (id: string) => void;
   onReorderEmployees?: (newEmployees: Employee[]) => void;
-  syncState?: CloudSyncState;
-  syncMessage?: string;
   syncTick?: number;
   onPullFromCloud?: () => void;
-  onPushLocalToCloud?: () => void;
 }
 
 interface OperationalCard {
@@ -56,8 +51,6 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
   onAddEmployee,
   onDeleteEmployee,
   onReorderEmployees,
-  syncState = 'local',
-  syncMessage,
   syncTick = 0,
   onPullFromCloud,
 }) => {
@@ -119,45 +112,15 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 antialiased p-6 sm:p-10">
       <div className="max-w-6xl mx-auto">
-        {/* Top: Voltar, Status Nuvem e Botão Painel Efetivo Diário */}
+        {/* Top: Voltar e Botão Painel Efetivo Diário */}
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              onClick={onBack}
-              className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-white px-3.5 py-2 rounded-xl border border-slate-200 shadow-xs hover:bg-slate-50 transition cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Voltar aos Turnos</span>
-            </button>
-
-            {db.isCloudEnabled() && (
-              <div className="inline-flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border border-slate-200 shadow-2xs text-xs">
-                <span
-                  className={`inline-flex items-center gap-1.5 font-semibold ${
-                    syncState === 'synced'
-                      ? 'text-emerald-700'
-                      : syncState === 'error'
-                      ? 'text-rose-700'
-                      : 'text-blue-700'
-                  }`}
-                >
-                  {syncState === 'error' ? <CloudOff className="w-3.5 h-3.5" /> : <Cloud className="w-3.5 h-3.5" />}
-                  <span>{syncMessage || 'Banco conectado'}</span>
-                </span>
-                {onPullFromCloud && (
-                  <button
-                    type="button"
-                    onClick={onPullFromCloud}
-                    disabled={syncState === 'syncing'}
-                    className="p-1 rounded-md hover:bg-slate-100 text-slate-500 hover:text-slate-800 transition cursor-pointer disabled:opacity-50"
-                    title="Atualizar dados da nuvem"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          <button
+            onClick={onBack}
+            className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-white px-3.5 py-2 rounded-xl border border-slate-200 shadow-xs hover:bg-slate-50 transition cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Voltar aos Turnos</span>
+          </button>
 
           <button
             onClick={() => setActiveCardId('painel_efetivo')}
