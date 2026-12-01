@@ -364,3 +364,44 @@ test('especificação técnica 5x2 rotativa intercalada: checklist de validaçã
     assert.ok(workingCount >= 25 && workingCount <= 27, `Dia ${day}: trabalhando=${workingCount} fora da faixa 25-27`);
   }
 });
+
+test('escala 5x2 rotativa intercalada funciona perfeitamente para setores menores (25, 20, 19, 11, 10, 9 colaboradores)', () => {
+  const cases = [
+    { total: 25, vacCount: 2, minWork: 15, maxWork: 17 }, // 23 ativos -> trab 15 a 17 (média 16.4)
+    { total: 20, vacCount: 2, minWork: 12, maxWork: 14 }, // 18 ativos -> trab 12 a 14 (média 12.9)
+    { total: 19, vacCount: 2, minWork: 11, maxWork: 13 }, // 17 ativos -> trab 11 a 13 (média 12.1)
+    { total: 11, vacCount: 1, minWork: 6,  maxWork: 8 },  // 10 ativos -> trab 6 a 8 (média 7.1)
+    { total: 10, vacCount: 1, minWork: 5,  maxWork: 7 },  // 9 ativos  -> trab 5 a 7 (média 6.4)
+    { total: 9,  vacCount: 1, minWork: 5,  maxWork: 6 },  // 8 ativos  -> trab 5 a 6 (média 5.7)
+  ];
+
+  for (const c of cases) {
+    const emps = Array.from({ length: c.total }, (_, i) => ({ id: `colab-${i}` }));
+    const vacIds = emps.slice(0, c.vacCount).map((e) => e.id);
+    const teams = distributeEmployeesToTeams(emps, 7, vacIds);
+
+    const activeSizes = teams.map(
+      ({ members }) => members.filter((m) => !vacIds.includes(m.id)).length
+    );
+    // Balanceamento de ativos nunca difere em mais de 1
+    assert.ok(
+      Math.max(...activeSizes) - Math.min(...activeSizes) <= 1,
+      `Total ${c.total}: ativos desbalanceados`
+    );
+
+    // Validação diária em Dezembro/2026
+    for (let day = 1; day <= 31; day++) {
+      const date = new Date(Date.UTC(2026, 11, day));
+      let workingCount = 0;
+      teams.forEach(({ team, members }) => {
+        const activeMembers = members.filter((m) => !vacIds.includes(m.id));
+        const off = isOff(date, team.id, 'weekly_rotation', 'interleaved');
+        if (!off) workingCount += activeMembers.length;
+      });
+      assert.ok(
+        workingCount >= c.minWork && workingCount <= c.maxWork,
+        `Total ${c.total}, dia ${day}: trabalhando=${workingCount} fora da faixa [${c.minWork}, ${c.maxWork}]`
+      );
+    }
+  }
+});

@@ -131,7 +131,14 @@ export const RoleScheduleConfigModal: React.FC<RoleScheduleConfigModalProps> = (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setScaleType(item.id as ScaleType)}
+                  onClick={() => {
+                    const newScale = item.id as ScaleType;
+                    setScaleType(newScale);
+                    if (newScale === '5x2') {
+                      setNumTeams(7);
+                      setRotationMode('weekly_rotation');
+                    }
+                  }}
                   className={`p-3 rounded-xl border text-left transition ${
                     scaleType === item.id
                       ? 'border-blue-600 bg-blue-50/70 ring-2 ring-blue-500/20'
@@ -157,26 +164,45 @@ export const RoleScheduleConfigModal: React.FC<RoleScheduleConfigModalProps> = (
             </div>
 
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-              {[2, 3, 4, 5, 6, 7].map((count) => (
-                <button
-                  key={count}
-                  type="button"
-                  onClick={() => {
-                    setNumTeams(count);
-                    if (scaleType === '5x2' && count === 7) {
-                      setRotationMode('weekly_rotation');
-                    }
-                  }}
-                  className={`flex-1 min-w-[55px] py-2 text-xs font-bold rounded-xl border transition ${
-                    numTeams === count
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  {count} Eq.
-                </button>
-              ))}
+              {[2, 3, 4, 5, 6, 7].map((count) => {
+                const isIdeal5x2 = scaleType === '5x2' && count === 7;
+                return (
+                  <button
+                    key={count}
+                    type="button"
+                    onClick={() => {
+                      setNumTeams(count);
+                      if (scaleType === '5x2' && count === 7) {
+                        setRotationMode('weekly_rotation');
+                      }
+                    }}
+                    className={`flex-1 min-w-[55px] py-2 px-1 text-xs font-bold rounded-xl border transition relative ${
+                      numTeams === count
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                        : isIdeal5x2
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>{count} Eq.</span>
+                    {isIdeal5x2 && (
+                      <span className={`block text-[9px] font-semibold ${numTeams === count ? 'text-blue-100' : 'text-emerald-700'}`}>
+                        ★ Ideal 5x2
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
+
+            {scaleType === '5x2' && numTeams < 7 && (
+              <div className="mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 flex items-start gap-2">
+                <span className="text-base leading-none">💡</span>
+                <div>
+                  <strong>Dica para Escala 5x2:</strong> Como o ciclo da 5x2 é semanal (7 dias), utilizar <strong>7 equipes</strong> garante que exatamente 2 equipes folguem e 5 trabalhem em todos os dias (segunda a domingo), mantendo o efetivo diário perfeitamente equilibrado para qualquer quantidade de colaboradores (ex: 9, 10, 19, 20, 25 ou 40).
+                </div>
+              </div>
+            )}
 
             {/* Live Distribution Preview */}
             <div className="mt-3 p-3 bg-slate-50 border border-slate-200 rounded-xl">

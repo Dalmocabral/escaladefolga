@@ -1726,7 +1726,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       ...prev,
       [currentMonthKey]: rebalanced,
     }));
-    showToast('⚖️ Equipes rebalanceadas: colaboradores ativos equilibrados (5 equipes de 5 e 2 de 6)!');
+    showToast(`⚖️ Equipes rebalanceadas: ${categoryEmployees.length} colaboradores distribuídos de forma equilibrada!`);
   };
 
   // Obtém as folgas de um colaborador (respeitando escalas salvas no mês visualizado)
