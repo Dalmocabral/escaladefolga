@@ -1,5 +1,6 @@
 import type ExcelJS from 'exceljs';
-import type { Employee, ShiftId } from '../types';
+import type { Employee, EmployeeGender, ShiftId } from '../types';
+import { detectGenderFromName } from './gender';
 
 export const STANDARD_ROLES = [
   'Motorista',
@@ -90,12 +91,23 @@ export function normalizeShiftId(rawShift: string | undefined, defaultShiftId: S
   return defaultShiftId;
 }
 
+export function normalizeGenderValue(rawGender: string | undefined): EmployeeGender | undefined {
+  if (!rawGender) return undefined;
+  const cleaned = stripAccents(rawGender);
+  if (!cleaned) return undefined;
+  if (cleaned === 'f' || cleaned.startsWith('fem') || cleaned.startsWith('mulher')) return 'F';
+  if (cleaned === 'm' || cleaned.startsWith('masc') || cleaned.startsWith('homem')) return 'M';
+  return undefined;
+}
+
 export interface ParsedEmployeeItem {
   rowNumber: number;
   name: string;
   registration: string;
   role: string;
   shiftId: ShiftId;
+  gender?: EmployeeGender;
+  genderSource?: 'sheet' | 'auto' | 'unknown';
 }
 
 export interface RejectedEmployeeItem {
@@ -155,12 +167,14 @@ function detectColumns(headerRow: string[]): {
   nameIdx: number;
   roleIdx: number;
   shiftIdx: number;
+  genderIdx: number;
   hasHeader: boolean;
 } {
   let regIdx = -1;
   let nameIdx = -1;
   let roleIdx = -1;
   let shiftIdx = -1;
+  let genderIdx = -1;
 
   headerRow.forEach((cell, idx) => {
     const norm = stripAccents(cell);
@@ -173,13 +187,15 @@ function detectColumns(headerRow: string[]): {
       roleIdx = idx;
     } else if (shiftIdx === -1 && norm.includes('turno')) {
       shiftIdx = idx;
+    } else if (genderIdx === -1 && (norm.includes('sexo') || norm.includes('genero'))) {
+      genderIdx = idx;
     }
   });
 
   const hasHeader = regIdx !== -1 || nameIdx !== -1 || roleIdx !== -1;
   if (!hasHeader) {
     // Ordem padrão sem cabeçalho: Matrícula | Nome | Função | (Turno opcional)
-    return { regIdx: 0, nameIdx: 1, roleIdx: 2, shiftIdx: 3, hasHeader: false };
+    return { regIdx: 0, nameIdx: 1, roleIdx: 2, shiftIdx: 3, genderIdx: -1, hasHeader: false };
   }
 
   return {
@@ -187,6 +203,7 @@ function detectColumns(headerRow: string[]): {
     nameIdx: nameIdx !== -1 ? nameIdx : 1,
     roleIdx: roleIdx !== -1 ? roleIdx : 2,
     shiftIdx,
+    genderIdx,
     hasHeader: true,
   };
 }
@@ -224,6 +241,7 @@ export function parseImportedEmployeesRows(
     const rawName = (row[cols.nameIdx] ?? '').trim();
     const rawRole = (row[cols.roleIdx] ?? '').trim();
     const rawShift = cols.shiftIdx >= 0 ? (row[cols.shiftIdx] ?? '').trim() : '';
+    const rawGender = cols.genderIdx >= 0 ? (row[cols.genderIdx] ?? '').trim() : '';
 
     if (!rawReg && !rawName && !rawRole) continue;
 
@@ -280,12 +298,23 @@ export function parseImportedEmployeesRows(
     existingKeys.add(regKey);
     existingNameKeys.add(nameKey);
 
+    const sheetGender = normalizeGenderValue(rawGender);
+    const autoGender = sheetGender ? undefined : detectGenderFromName(rawName) ?? undefined;
+    const resolvedGender = sheetGender ?? autoGender;
+    const genderSource: ParsedEmployeeItem['genderSource'] = sheetGender
+      ? 'sheet'
+      : autoGender
+      ? 'auto'
+      : 'unknown';
+
     valid.push({
       rowNumber,
       name: rawName,
       registration,
       role: normalizedRole,
       shiftId,
+      gender: resolvedGender,
+      genderSource,
     });
   }
 
@@ -351,6 +380,7 @@ export async function downloadEmployeeTemplateExcel(validRoles: string[] = STAND
     { header: 'Matrícula', key: 'registration', width: 16 },
     { header: 'Nome', key: 'name', width: 34 },
     { header: 'Função', key: 'role', width: 26 },
+    { header: 'Sexo', key: 'gender', width: 14 },
   ];
 
   const headerRow = sheet.getRow(1);
@@ -362,15 +392,20 @@ export async function downloadEmployeeTemplateExcel(validRoles: string[] = STAND
   });
 
   // Exemplos prontos para o usuário seguir o formato
-  sheet.addRow({ registration: '1501', name: 'João Silva Santos', role: validRoles[0] || 'Motorista' });
-  sheet.addRow({ registration: '1502', name: 'Maria Oliveira Costa', role: validRoles[1] || 'Operador de RTG' });
+  sheet.addRow({ registration: '1501', name: 'João Silva Santos', role: validRoles[0] || 'Motorista', gender: 'M' });
+  sheet.addRow({ registration: '1502', name: 'Maria Oliveira Costa', role: validRoles[1] || 'Operador de RTG', gender: 'F' });
 
-  // Dropdown de funções válidas nas primeiras 300 linhas para evitar erros de digitação
+  // Dropdown de funções válidas e sexo nas primeiras 300 linhas para evitar erros de digitação
   for (let r = 2; r <= 300; r++) {
     sheet.getCell(`C${r}`).dataValidation = {
       type: 'list',
       allowBlank: true,
       formulae: [`"${validRoles.join(',')}"`],
+    };
+    sheet.getCell(`D${r}`).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"F,M"'],
     };
   }
 

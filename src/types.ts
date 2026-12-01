@@ -26,12 +26,15 @@ export interface ShiftConfig {
   bgImage?: string;
 }
 
+export type EmployeeGender = 'F' | 'M';
+
 export interface Employee {
   id: string;
   name: string;
   registration: string;
   role: string;
   shiftId: ShiftId;
+  gender?: EmployeeGender;
 }
 
 export type DayScheduleValue = boolean | string;
@@ -46,6 +49,7 @@ export interface CategoryScheduleSettings {
   customTeamOffDays?: Record<number, number>; // teamId -> primeiro dia de folga (1..7)
   rotationMode?: RotationMode; // Em 5x2: fixo ou escala corrida semanal (Modelo A)
   offDayStyle?: OffDayStyle; // 'consecutive' (2 juntas) ou 'interleaved' (3x1 + 2x1 separadas)
+  employeeGenders?: Record<string, EmployeeGender>; // Override manual de sexo por colaborador
 }
 
 export interface GenerateFolgaOptions {
@@ -56,6 +60,7 @@ export interface GenerateFolgaOptions {
   offDayStyle?: OffDayStyle;
   compensatorySunday?: CompensatorySundayMode;
   compensatoryStrategy?: CompensatoryStrategy;
+  femaleBiweeklySunday?: boolean;
 }
 
 export interface OperationalCategory {

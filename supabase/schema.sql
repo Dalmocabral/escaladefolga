@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS employees (
   registration TEXT NOT NULL,
   role TEXT NOT NULL,
   shift_id TEXT NOT NULL,
+  gender TEXT,
   sort_order INTEGER NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

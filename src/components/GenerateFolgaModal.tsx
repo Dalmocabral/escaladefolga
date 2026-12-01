@@ -25,6 +25,7 @@ interface GenerateFolgaModalProps {
   scaleType: ScaleType;
   currentOffDayStyle?: OffDayStyle;
   monthlySchedules: Record<string, Record<string, Record<number, boolean | string>>>;
+  femaleCount?: number;
   onConfirm: (options: GenerateFolgaOptions) => void;
 }
 
@@ -36,6 +37,7 @@ export const GenerateFolgaModal: React.FC<GenerateFolgaModalProps> = ({
   scaleType,
   currentOffDayStyle = 'consecutive',
   monthlySchedules,
+  femaleCount = 0,
   onConfirm,
 }) => {
   const [targetMonth, setTargetMonth] = useState(currentViewMonth);
@@ -44,6 +46,7 @@ export const GenerateFolgaModal: React.FC<GenerateFolgaModalProps> = ({
   const [offDayStyle, setOffDayStyle] = useState<OffDayStyle>(currentOffDayStyle);
   const [mode, setMode] = useState<GenerationMode>('continuidade');
   const [compensatorySunday, setCompensatorySunday] = useState<CompensatorySundayMode>('auto');
+  const [femaleBiweeklySunday, setFemaleBiweeklySunday] = useState(false);
   const compensatoryStrategy: CompensatoryStrategy = 'swap';
 
   const availableYears = useMemo(() => {
@@ -91,6 +94,7 @@ export const GenerateFolgaModal: React.FC<GenerateFolgaModalProps> = ({
       offDayStyle: targetScaleType === '5x2' ? offDayStyle : undefined,
       compensatorySunday,
       compensatoryStrategy,
+      femaleBiweeklySunday: compensatorySunday === 'auto' ? femaleBiweeklySunday : false,
     });
     onClose();
   };
@@ -98,10 +102,10 @@ export const GenerateFolgaModal: React.FC<GenerateFolgaModalProps> = ({
   const selectedMonthName = ALL_MONTHS.find((m) => m.value === targetMonth)?.label || '';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4">
-      <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-2 sm:p-4">
+      <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full max-h-[calc(100dvh-1rem)] sm:max-h-[90dvh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+        <div className="shrink-0 px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs">
               <Wand2 className="w-5 h-5" />
@@ -116,6 +120,7 @@ export const GenerateFolgaModal: React.FC<GenerateFolgaModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition"
           >
@@ -124,7 +129,8 @@ export const GenerateFolgaModal: React.FC<GenerateFolgaModalProps> = ({
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
           {/* 1. Escolher Mês a Gerar */}
           <div>
             <div className="flex items-center justify-between mb-2">
@@ -342,35 +348,58 @@ export const GenerateFolgaModal: React.FC<GenerateFolgaModalProps> = ({
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-2.5">
               Folga Compensatória
             </label>
-            <div className="flex items-center gap-6 bg-slate-50 border border-slate-200 p-3 rounded-xl">
-              <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800 hover:text-blue-600 transition">
-                <input
-                  type="radio"
-                  name="compensatorySunday"
-                  value="auto"
-                  checked={compensatorySunday === 'auto'}
-                  onChange={() => setCompensatorySunday('auto')}
-                  className="w-4 h-4 text-blue-600 focus:ring-blue-500"
-                />
-                <span>Automática</span>
-              </label>
+            <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl space-y-2.5">
+              <div className="flex items-center gap-6">
+                <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800 hover:text-blue-600 transition">
+                  <input
+                    type="radio"
+                    name="compensatorySunday"
+                    value="auto"
+                    checked={compensatorySunday === 'auto'}
+                    onChange={() => setCompensatorySunday('auto')}
+                    className="w-4 h-4 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>Automática</span>
+                </label>
 
-              <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800 hover:text-blue-600 transition">
-                <input
-                  type="radio"
-                  name="compensatorySunday"
-                  value="manual"
-                  checked={compensatorySunday === 'manual'}
-                  onChange={() => setCompensatorySunday('manual')}
-                  className="w-4 h-4 text-blue-600 focus:ring-blue-500"
-                />
-                <span>Manual</span>
-              </label>
+                <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800 hover:text-blue-600 transition">
+                  <input
+                    type="radio"
+                    name="compensatorySunday"
+                    value="manual"
+                    checked={compensatorySunday === 'manual'}
+                    onChange={() => setCompensatorySunday('manual')}
+                    className="w-4 h-4 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>Manual</span>
+                </label>
+              </div>
+
+              {compensatorySunday === 'auto' && (
+                <label className="flex items-start gap-2 pt-2 border-t border-slate-200/80 cursor-pointer text-[11px] text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={femaleBiweeklySunday}
+                    onChange={(e) => setFemaleBiweeklySunday(e.target.checked)}
+                    className="mt-0.5 w-3.5 h-3.5 rounded text-pink-600 focus:ring-pink-500"
+                  />
+                  <span>
+                    <strong className="text-slate-900">Ajustar domingos quinzenais p/ colaboradoras (Art. 386 CLT)</strong>
+                    <span className="block text-[10px] text-slate-500">
+                      {femaleCount > 0
+                        ? `Opcional (${femaleCount} identificada(s)): troca dias da colaboradora em relação à equipe para evitar 2 domingos seguidos trabalhados.`
+                        : 'Opcional: quando ativado, altera dias individuais da colaboradora para evitar 2 domingos seguidos trabalhados.'}
+                    </span>
+                  </span>
+                </label>
+              )}
             </div>
           </div>
 
+          </div>
+
           {/* Footer Buttons */}
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-3">
+          <div className="shrink-0 px-4 sm:px-6 py-3 sm:py-4 border-t border-slate-100 bg-slate-50/80 flex items-center justify-end gap-3">
             <button
               type="button"
               onClick={onClose}

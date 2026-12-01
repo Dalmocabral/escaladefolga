@@ -588,7 +588,7 @@ export const MODULAR_MATRIX_5X2: [number, number][] = [
   [2, 5], // P6: folgas nos dias 2 e 5
 ];
 
-export const ANCHOR_INTERLEAVED_5X2 = Date.UTC(2026, 11, 1); // 01/12/2026 (terça-feira)
+export const ANCHOR_INTERLEAVED_5X2 = Date.UTC(2026, 10, 30); // 30/11/2026 (segunda-feira, alinhando blocos de segunda a domingo)
 
 /**
  * Determina a folga 5x2 conforme o estilo (consecutivo ou intercalado) e modo (fixo ou rotativo).
@@ -810,4 +810,226 @@ export function buildInitialSchedule(
   });
 
   return schedule;
+}
+
+/**
+ * Valida estruturalmente um mapeamento de equipes sem rejeitar ajustes manuais
+ * (ex.: quando o usuário arrasta colaboradores entre equipes e altera o tamanho delas).
+ */
+export function hasValidTeamAssignments(
+  assignments: Record<number, string[]> | undefined,
+  numTeams: number,
+  validEmployeeIds?: Set<string>
+): boolean {
+  if (!assignments || typeof assignments !== 'object') return false;
+  if (numTeams <= 0) return false;
+
+  let matchedCount = 0;
+  for (let i = 0; i < numTeams; i++) {
+    const list = assignments[i];
+    if (!Array.isArray(list)) return false;
+    if (validEmployeeIds) {
+      for (const id of list) {
+        if (validEmployeeIds.has(id)) {
+          matchedCount++;
+        }
+      }
+    }
+  }
+
+  if (validEmployeeIds && validEmployeeIds.size > 0 && matchedCount === 0) {
+    return false;
+  }
+
+  return true;
+}
+
+function getEmployeeCreationOrderKey(id: string): number {
+  const match = /^(\d{10,})(?:_(\d+))?$/.exec(id);
+  if (!match) return Number.MAX_SAFE_INTEGER;
+  const base = Number(match[1]);
+  const sub = match[2] ? Number(match[2]) : 0;
+  return base * 1000 + sub;
+}
+
+/**
+ * Sincroniza um mapeamento de equipes com a lista atual de colaboradores:
+ * - Remove IDs excluídos ou duplicados preservando a equipe e posição dos demais;
+ * - Aloca apenas colaboradores recém-cadastrados na menor equipe disponível, sem mover ninguém já alocado.
+ */
+export function syncTeamAssignmentsWithEmployees(
+  assignments: Record<number, string[]>,
+  numTeams: number,
+  categoryEmployees: Pick<Employee, 'id'>[]
+): {
+  updated: Record<number, string[]>;
+  changed: boolean;
+  newAssignmentsPerTeam: Record<number, string[]>;
+} {
+  const validIds = new Set(categoryEmployees.map((e) => e.id));
+  const assigned = new Set<string>();
+  const updated: Record<number, string[]> = {};
+  let changed = false;
+
+  for (let i = 0; i < numTeams; i++) {
+    updated[i] = [];
+    const list = assignments[i] || [];
+    for (const id of list) {
+      if (validIds.has(id) && !assigned.has(id)) {
+        assigned.add(id);
+        updated[i].push(id);
+      } else {
+        changed = true;
+      }
+    }
+  }
+
+  for (const key of Object.keys(assignments)) {
+    const idx = Number(key);
+    if (Number.isNaN(idx) || idx < 0 || idx >= numTeams) {
+      changed = true;
+    }
+  }
+
+  // Ordena novos colaboradores por ordem de criação (timestamp no id) quando disponível
+  const unassigned = categoryEmployees
+    .filter((e) => !assigned.has(e.id))
+    .sort((a, b) => getEmployeeCreationOrderKey(a.id) - getEmployeeCreationOrderKey(b.id));
+
+  const newAssignmentsPerTeam: Record<number, string[]> = {};
+
+  if (unassigned.length > 0) {
+    changed = true;
+    for (const emp of unassigned) {
+      assigned.add(emp.id);
+      let smallestTeamId = 0;
+      let smallestCount = Infinity;
+      for (let i = 0; i < numTeams; i++) {
+        if (updated[i].length < smallestCount) {
+          smallestCount = updated[i].length;
+          smallestTeamId = i;
+        }
+      }
+      updated[smallestTeamId].push(emp.id);
+      if (!newAssignmentsPerTeam[smallestTeamId]) {
+        newAssignmentsPerTeam[smallestTeamId] = [];
+      }
+      newAssignmentsPerTeam[smallestTeamId].push(emp.id);
+    }
+  }
+
+  return { updated, changed, newAssignmentsPerTeam };
+}
+
+/**
+ * Move ou reordena um colaborador no mapeamento de equipes, garantindo ausência de duplicatas.
+ */
+export function moveEmployeeInTeamAssignments(
+  currentAssignments: Record<number, string[]>,
+  numTeams: number,
+  sourceEmpId: string,
+  targetTeamId: number,
+  targetEmpId?: string
+): Record<number, string[]> {
+  const nextAssignments: Record<number, string[]> = {};
+  for (let i = 0; i < numTeams; i++) {
+    nextAssignments[i] = (currentAssignments[i] || []).filter((id) => id !== sourceEmpId);
+  }
+
+  if (!nextAssignments[targetTeamId]) {
+    nextAssignments[targetTeamId] = [];
+  }
+
+  if (targetEmpId && targetEmpId !== sourceEmpId) {
+    const targetIdx = nextAssignments[targetTeamId].indexOf(targetEmpId);
+    if (targetIdx !== -1) {
+      nextAssignments[targetTeamId].splice(targetIdx, 0, sourceEmpId);
+      return nextAssignments;
+    }
+  }
+
+  nextAssignments[targetTeamId].push(sourceEmpId);
+  return nextAssignments;
+}
+
+export interface BuildTransferredScheduleOptions {
+  daysInMonth: number;
+  year: number;
+  month: number;
+  targetTeamId: number;
+  targetTeamMemberIds: string[];
+  sourceEmpId: string;
+  monthSchedule: Record<string, Record<number, boolean | string>>;
+  scaleType: ScaleType;
+  numTeams: number;
+  offDayStyle?: OffDayStyle;
+  rotationMode?: RotationMode;
+  customTeamOffDays?: Record<number, number>;
+}
+
+/**
+ * Monta a escala mensal de um colaborador transferido para uma nova equipe,
+ * seguindo a maioria dos colegas da equipe de destino (e caindo para a regra
+ * algorítmica da equipe caso não haja referência no mês).
+ */
+export function buildTransferredEmployeeSchedule({
+  daysInMonth,
+  year,
+  month,
+  targetTeamId,
+  targetTeamMemberIds,
+  sourceEmpId,
+  monthSchedule,
+  scaleType,
+  numTeams,
+  offDayStyle = 'consecutive',
+  rotationMode = 'weekly_rotation',
+  customTeamOffDays,
+}: BuildTransferredScheduleOptions): Record<number, boolean | string> {
+  const referenceSchedules = targetTeamMemberIds
+    .filter((id) => id !== sourceEmpId && monthSchedule[id])
+    .map((id) => monthSchedule[id]);
+
+  const existingEmpSchedule = monthSchedule[sourceEmpId];
+  const firstOff = getInitialTeamOffDay(targetTeamId, numTeams, scaleType, customTeamOffDays);
+  const cycleLen = scaleType === '5x1' ? 6 : scaleType === '5x2' ? 7 : scaleType === '6x1' ? 7 : 2;
+  const destPattern: Record<number, boolean | string> = {};
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const prevVal = existingEmpSchedule?.[d];
+    if (typeof prevVal === 'string' && prevVal !== 'FOLGA' && prevVal !== 'TRABALHO') {
+      destPattern[d] = prevVal;
+      continue;
+    }
+
+    let offVotes = 0;
+    let workVotes = 0;
+    for (const refSchedule of referenceSchedules) {
+      const refVal = refSchedule[d];
+      if (refVal === true || refVal === 'FOLGA') {
+        offVotes++;
+      } else if (refVal === false || refVal === 'TRABALHO') {
+        workVotes++;
+      }
+    }
+
+    if (offVotes > workVotes) {
+      destPattern[d] = true;
+    } else if (workVotes > offVotes) {
+      destPattern[d] = false;
+    } else if (
+      scaleType === '5x2' &&
+      (offDayStyle === 'interleaved' || customTeamOffDays?.[targetTeamId] === undefined)
+    ) {
+      destPattern[d] = isTeamOff5x2(year, month, d, targetTeamId, rotationMode, offDayStyle);
+    } else if (scaleType === '5x2') {
+      destPattern[d] =
+        ((d - firstOff) % 7 + 7) % 7 === 0 ||
+        ((d - (firstOff + 1)) % 7 + 7) % 7 === 0;
+    } else {
+      destPattern[d] = ((d - firstOff) % cycleLen + cycleLen) % cycleLen === 0;
+    }
+  }
+
+  return destPattern;
 }

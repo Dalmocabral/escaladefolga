@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
-import type { ShiftConfig, ShiftId, Employee } from './types';
+import type { ShiftConfig, ShiftId, Employee, EmployeeGender } from './types';
 import { ShiftPage } from './components/ShiftPage';
 import { Clock, ArrowRight } from 'lucide-react';
 import { db, STORAGE_KEY_EMPLOYEES } from './services/database';
+import { detectGenderFromName } from './utils/gender';
 
 const SHIFT_CONFIGS: ShiftConfig[] = [
   {
@@ -224,6 +225,7 @@ const INITIAL_EMPLOYEES: Employee[] = [
 export default function App() {
   const [selectedShiftId, setSelectedShiftId] = useState<ShiftId | null>(null);
   const [syncTick, setSyncTick] = useState<number>(0);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const [employees, setEmployees] = useState<Employee[]>(() => {
     try {
@@ -301,13 +303,28 @@ export default function App() {
       return;
     }
 
+    const detectedGender = newEmp.gender ?? detectGenderFromName(newEmp.name) ?? undefined;
     const employee: Employee = {
       ...newEmp,
       id: String(Date.now()),
+      ...(detectedGender ? { gender: detectedGender } : {}),
     };
     const nextEmployees = [employee, ...employees];
     setEmployees(nextEmployees);
-    void db.syncEmployees(nextEmployees).catch((e) => console.error('Erro ao sincronizar colaborador:', e));
+    setSyncError(null);
+    void db
+      .syncEmployees(nextEmployees)
+      .then(() => {
+        if (detectedGender) {
+          return db.syncEmployeeGenderOverrides(employee.shiftId, employee.role, {
+            [employee.id]: detectedGender,
+          });
+        }
+      })
+      .catch((e) => {
+        console.error('Erro ao sincronizar colaborador:', e);
+        setSyncError('Falha ao salvar colaborador no banco de dados. Verifique sua conexão.');
+      });
   };
 
   const handleImportEmployees = (batch: Omit<Employee, 'id'>[]): number => {
@@ -331,9 +348,11 @@ export default function App() {
       if (existingKeys.has(regKey) || existingNames.has(nameKey)) return;
       existingKeys.add(regKey);
       existingNames.add(nameKey);
+      const detectedGender = item.gender ?? detectGenderFromName(item.name) ?? undefined;
       toAdd.push({
         ...item,
         id: `${baseTime}_${idx}`,
+        ...(detectedGender ? { gender: detectedGender } : {}),
       });
     });
 
@@ -341,7 +360,27 @@ export default function App() {
 
     const nextEmployees = [...toAdd, ...employees];
     setEmployees(nextEmployees);
-    void db.syncEmployees(nextEmployees).catch((e) => console.error('Erro ao sincronizar importação:', e));
+    setSyncError(null);
+    void db
+      .syncEmployees(nextEmployees)
+      .then(() => {
+        const byRole = new Map<string, { shiftId: ShiftId; role: string; updates: Record<string, EmployeeGender> }>();
+        toAdd.forEach((emp) => {
+          if (!emp.gender) return;
+          const k = `${emp.shiftId}__${emp.role}`;
+          if (!byRole.has(k)) byRole.set(k, { shiftId: emp.shiftId, role: emp.role, updates: {} });
+          byRole.get(k)!.updates[emp.id] = emp.gender;
+        });
+        return Promise.all(
+          Array.from(byRole.values()).map((g) =>
+            db.syncEmployeeGenderOverrides(g.shiftId, g.role, g.updates)
+          )
+        );
+      })
+      .catch((e) => {
+        console.error('Erro ao sincronizar importação:', e);
+        setSyncError('Falha ao salvar importação no banco de dados. Verifique sua conexão.');
+      });
     return toAdd.length;
   };
 
@@ -355,9 +394,13 @@ export default function App() {
     ) {
       const nextEmployees = employees.filter((e) => e.id !== id);
       setEmployees(nextEmployees);
+      setSyncError(null);
       void db
         .syncEmployees(nextEmployees, id)
-        .catch((e) => console.error('Erro ao excluir colaborador no banco:', e));
+        .catch((e) => {
+          console.error('Erro ao excluir colaborador no banco:', e);
+          setSyncError('Falha ao excluir colaborador no banco de dados.');
+        });
     }
   };
 
@@ -374,11 +417,51 @@ export default function App() {
     void db.syncEmployees(nextEmployees).catch((e) => console.error('Erro ao sincronizar ordenação:', e));
   };
 
+  const handleUpdateEmployeeGender = (empId: string, gender: EmployeeGender | undefined) => {
+    const targetEmp = employees.find((e) => e.id === empId);
+    const nextEmployees = employees.map((e) => {
+      if (e.id !== empId) return e;
+      if (gender) {
+        return { ...e, gender };
+      }
+      const { gender: _removed, ...rest } = e;
+      return rest;
+    });
+    setEmployees(nextEmployees);
+    setSyncError(null);
+    void db
+      .syncEmployees(nextEmployees)
+      .then(() => {
+        if (targetEmp) {
+          return db.syncEmployeeGenderOverrides(targetEmp.shiftId, targetEmp.role, {
+            [empId]: gender,
+          });
+        }
+      })
+      .catch((e) => {
+        console.error('Erro ao sincronizar sexo do colaborador:', e);
+        setSyncError('Falha ao salvar alteração de sexo no banco de dados.');
+      });
+  };
+
   if (selectedShiftId) {
     const activeShift = SHIFT_CONFIGS.find((s) => s.id === selectedShiftId) || SHIFT_CONFIGS[0];
 
     return (
-      <ShiftPage
+      <>
+        {syncError && (
+          <div className="fixed bottom-4 left-4 z-50 bg-rose-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-3">
+            <span>⚠️ {syncError}</span>
+            <button
+              type="button"
+              onClick={() => setSyncError(null)}
+              className="underline text-white/90 hover:text-white cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
+        )}
+        <ShiftPage
         shift={activeShift}
         allShifts={SHIFT_CONFIGS}
         onSelectShift={(s) => setSelectedShiftId(s.id)}
@@ -388,9 +471,11 @@ export default function App() {
         onImportEmployees={handleImportEmployees}
         onDeleteEmployee={handleDeleteEmployee}
         onReorderEmployees={handleReorderCategoryEmployees}
+        onUpdateEmployeeGender={handleUpdateEmployeeGender}
         syncTick={syncTick}
         onPullFromCloud={pullFromCloud}
       />
+      </>
     );
   }
 

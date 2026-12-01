@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import type {
   ShiftConfig,
   Employee,
+  EmployeeGender,
   CategoryScheduleSettings,
   GenerateFolgaOptions,
   EmployeeLeave,
@@ -19,11 +20,16 @@ import {
   buildInitialSchedule,
   enforce5x2TeamContinuity,
   isTeamOff5x2,
+  hasValidTeamAssignments,
+  moveEmployeeInTeamAssignments,
+  buildTransferredEmployeeSchedule,
+  syncTeamAssignmentsWithEmployees,
   TEAMS,
   type TeamConfig,
 } from '../utils/teams';
 import { exportScheduleToExcel } from '../utils/exportToExcel';
 import { getDefaultLeavesForRole } from '../utils/staffing';
+import { applyFemaleBiweeklySundayRule, resolveEmployeeGender } from '../utils/gender';
 import { db } from '../services/database';
 import { MONTH_NAMES, DAY_NAMES } from '../constants';
 import { MetricsPanel } from './schedule/MetricsPanel';
@@ -63,6 +69,7 @@ interface RoleSchedulePageProps {
   onGoToRegistration: () => void;
   employees: Employee[];
   onReorderEmployees?: (newEmployees: Employee[]) => void;
+  onUpdateEmployeeGender?: (empId: string, gender: EmployeeGender | undefined) => void;
   syncTick?: number;
 }
 
@@ -102,50 +109,6 @@ const generateMonthDays = (year: number, month: number): DayColumn[] => {
   return columns;
 };
 
-// Valida se a distribuição de equipes está proporcional e balanceada (sem equipes infladas, vazias ou com ativos desbalanceados)
-const isTeamDistributionBalanced = (
-  assignments: Record<number, string[]> | undefined,
-  numTeams: number,
-  totalEmployees: number,
-  vacationIds?: Set<string>
-): boolean => {
-  if (!assignments) return false;
-  const keys = Object.keys(assignments).map(Number);
-  if (keys.length < numTeams) return false;
-
-  let totalAssigned = 0;
-  const totalCounts: number[] = [];
-  const activeCounts: number[] = [];
-
-  for (let i = 0; i < numTeams; i++) {
-    const list = assignments[i];
-    if (!list) return false;
-    totalCounts.push(list.length);
-    totalAssigned += list.length;
-
-    if (vacationIds && vacationIds.size > 0) {
-      const activeCount = list.filter((id) => !vacationIds.has(id)).length;
-      activeCounts.push(activeCount);
-    }
-  }
-
-  if (totalAssigned !== totalEmployees) return false;
-
-  // Tamanho total das equipes deve diferir em no máximo 1
-  const minTotal = Math.min(...totalCounts);
-  const maxTotal = Math.max(...totalCounts);
-  if (maxTotal - minTotal > 1) return false;
-
-  // Membros ativos das equipes (descontando férias) também devem diferir em no máximo 1
-  if (activeCounts.length > 0) {
-    const minActive = Math.min(...activeCounts);
-    const maxActive = Math.max(...activeCounts);
-    if (maxActive - minActive > 1) return false;
-  }
-
-  return true;
-};
-
 // Re-exporta a regra que define o primeiro dia de folga por equipe
 export { getInitialTeamOffDay };
 
@@ -170,6 +133,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
   onGoToRegistration,
   employees,
   onReorderEmployees,
+  onUpdateEmployeeGender,
   syncTick = 0,
 }) => {
   // Chaves do banco de dados local (localStorage) por turno e setor
@@ -194,9 +158,9 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
   const defaultScaleType: ScaleType = isMotorista ? '5x2' : '5x1';
   const defaultNumTeams = isMotorista ? 7 : categoryEmployees.length >= 20 ? 6 : 3;
 
-  // Mês e ano visualizados atualmente (Padrão: Novembro de 2026)
-  const [viewMonth, setViewMonth] = useState<number>(10); // 10 = Novembro
-  const [viewYear, setViewYear] = useState<number>(2026);
+  // Mês e ano visualizados atualmente (Padrão: mês e ano atuais do sistema)
+  const [viewMonth, setViewMonth] = useState<number>(() => new Date().getMonth());
+  const [viewYear, setViewYear] = useState<number>(() => new Date().getFullYear());
   const currentMonthKey = `${viewYear}-${viewMonth}`;
 
   // Colunas de dias para o mês visualizado
@@ -347,8 +311,9 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
         if (parsed && typeof parsed === 'object') {
           const safe: Record<string, Record<number, string[]>> = {};
           const numT = settings.numTeams;
+          const validIds = new Set(categoryEmployees.map((e) => e.id));
           Object.entries(parsed).forEach(([mKey, ass]) => {
-            if (isTeamDistributionBalanced(ass as any, numT, categoryEmployees.length)) {
+            if (hasValidTeamAssignments(ass as Record<number, string[]>, numT, validIds)) {
               safe[mKey] = ass as Record<number, string[]>;
             }
           });
@@ -377,7 +342,8 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
-          if (isTeamDistributionBalanced(parsed, initialNumTeams, categoryEmployees.length, vacationEmpIds)) {
+          const validIds = new Set(categoryEmployees.map((e) => e.id));
+          if (hasValidTeamAssignments(parsed, initialNumTeams, validIds)) {
             return parsed;
           }
         }
@@ -406,188 +372,6 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     }
   }, [teamAssignments, storageKeyTeamAssignments]);
 
-  // Garante que qualquer colaborador novo cadastrado no setor apareça automaticamente na escala
-  // e limpa rigorosamente quaisquer duplicidades em teamAssignments (seja mesma equipe ou equipes diferentes)
-  // Além disso, se o número de equipes configuradas aumentou e há equipes vazias, redistribui proporcionalmente.
-  useEffect(() => {
-    const safeNum = Math.max(1, Math.min(settings.numTeams, TEAMS.length));
-    const allAssigned = new Set<string>();
-    let needsUpdate = false;
-
-    const sanitized: Record<number, string[]> = {};
-    for (let i = 0; i < safeNum; i++) {
-      sanitized[i] = [];
-      const list = teamAssignments[i] || [];
-      list.forEach((id) => {
-        const empExists = categoryEmployees.some((e) => e.id === id);
-        if (empExists && !allAssigned.has(id)) {
-          allAssigned.add(id);
-          sanitized[i].push(id);
-        } else {
-          // ID duplicado ou colaborador removido do setor
-          needsUpdate = true;
-        }
-      });
-    }
-
-    // Se houver equipes vazias ou qualquer equipe inflada de forma anômala
-    const emptyActiveTeamsCount = Array.from({ length: safeNum }, (_, i) => sanitized[i].length).filter(
-      (c) => c === 0
-    ).length;
-    const maxCountInTeams = Math.max(...Array.from({ length: safeNum }, (_, i) => sanitized[i].length), 0);
-    const maxCapAllowed = Math.ceil(categoryEmployees.length / safeNum) + 2;
-
-    const isBalanced = isTeamDistributionBalanced(sanitized, safeNum, categoryEmployees.length, vacationEmpIds);
-
-    if (
-      (!isBalanced || emptyActiveTeamsCount > 0 || (categoryEmployees.length >= 20 && maxCountInTeams > maxCapAllowed)) &&
-      categoryEmployees.length >= safeNum
-    ) {
-      // Redistribuição limpa e proporcional para preencher todas as equipes ativas com equilíbrio inteligente
-      const freshDist = distributeEmployeesToTeams(categoryEmployees, safeNum, vacationEmpIds);
-      const rebalanced: Record<number, string[]> = {};
-      for (let i = 0; i < safeNum; i++) rebalanced[i] = [];
-      freshDist.forEach(({ team, members }) => {
-        rebalanced[team.id] = members.map((m) => m.id);
-      });
-      setTeamAssignments(rebalanced);
-      return;
-    }
-
-    // Identifica colaboradores da categoria que ainda não foram alocados
-    const unassigned = categoryEmployees.filter((e) => !allAssigned.has(e.id));
-    if (unassigned.length > 0) {
-      needsUpdate = true;
-      const newAssignmentsPerTeam: Record<number, string[]> = {};
-
-      unassigned.forEach((emp) => {
-        if (!allAssigned.has(emp.id)) {
-          allAssigned.add(emp.id);
-          let smallestTeamId = 0;
-          let smallestCount = Infinity;
-          for (let i = 0; i < safeNum; i++) {
-            const count = sanitized[i].length;
-            if (count < smallestCount) {
-              smallestCount = count;
-              smallestTeamId = i;
-            }
-          }
-          sanitized[smallestTeamId].push(emp.id);
-          if (!newAssignmentsPerTeam[smallestTeamId]) {
-            newAssignmentsPerTeam[smallestTeamId] = [];
-          }
-          newAssignmentsPerTeam[smallestTeamId].push(emp.id);
-        }
-      });
-
-      if (needsUpdate) {
-        setTeamAssignments(sanitized);
-      }
-
-      // Adiciona folgas para os novos colaboradores nos meses já gerados,
-      // herdando EXATAMENTE a mesma folga da equipe onde foram inseridos sem alterar ninguém existente!
-      setMonthlySchedules((prev) => {
-        const next = { ...prev };
-        let hasChanges = false;
-
-        Object.keys(next).forEach((mKey) => {
-          const monthSchedule = { ...next[mKey] };
-          if (Object.keys(monthSchedule).length === 0) return;
-
-          const [yStr, mStr] = mKey.split('-');
-          const y = Number(yStr);
-          const m = Number(mStr);
-          const daysInM = new Date(y, m + 1, 0).getDate();
-          const mScale = monthlyScaleTypes[mKey] || settings.scaleType;
-          const cycleLen =
-            mScale === '5x1' ? 6 : mScale === '5x2' ? 7 : mScale === '6x1' ? 7 : 2;
-
-          for (const [tIdStr, newEmpIds] of Object.entries(newAssignmentsPerTeam)) {
-            const teamId = Number(tIdStr);
-            // Procura um membro da equipe já existente no mês para herdar a folga sincronizada
-            const existingMemberId = sanitized[teamId]?.find(
-              (id) => !newEmpIds.includes(id) && monthSchedule[id]
-            );
-
-            const teamFirstOff = getInitialTeamOffDay(
-              teamId,
-              settings.numTeams,
-              mScale,
-              settings.customTeamOffDays
-            );
-            const existingOffs = existingMemberId ? monthSchedule[existingMemberId] : undefined;
-            const monthOffDayStyle = monthlyOffDayStyles[mKey] || settings.offDayStyle || 'consecutive';
-
-            newEmpIds.forEach((empId) => {
-              if (!monthSchedule[empId]) {
-                const empDays: Record<number, boolean> = {};
-                for (let d = 1; d <= daysInM; d++) {
-                  const existingValue = existingOffs?.[d];
-                  if (existingValue === true || existingValue === 'FOLGA') {
-                    empDays[d] = true;
-                  } else if (existingValue === false || existingValue === 'TRABALHO') {
-                    empDays[d] = false;
-                  } else if (
-                    mScale === '5x2' &&
-                    (monthOffDayStyle === 'interleaved' || settings.customTeamOffDays?.[teamId] === undefined)
-                  ) {
-                    empDays[d] = isTeamOff5x2(
-                      y,
-                      m,
-                      d,
-                      teamId,
-                      settings.rotationMode ?? 'weekly_rotation',
-                      monthOffDayStyle
-                    );
-                  } else if (mScale === '5x2') {
-                    empDays[d] =
-                      ((d - teamFirstOff) % 7 + 7) % 7 === 0 ||
-                      ((d - (teamFirstOff + 1)) % 7 + 7) % 7 === 0;
-                  } else {
-                    empDays[d] = ((d - teamFirstOff) % cycleLen + cycleLen) % cycleLen === 0;
-                  }
-                }
-
-                // Verifica se tem domingo
-                const sundays: number[] = [];
-                for (let d = 1; d <= daysInM; d++) {
-                  if (new Date(y, m, d).getDay() === 0) sundays.push(d);
-                }
-                const hasSunday = sundays.some((s) => empDays[s] === true);
-                if (mScale !== '5x2' && !hasSunday && sundays.length > 0) {
-                  empDays[sundays[0]] = true;
-                }
-
-                monthSchedule[empId] = empDays;
-                hasChanges = true;
-              }
-            });
-          }
-
-          next[mKey] = monthSchedule;
-        });
-
-        return hasChanges ? next : prev;
-      });
-
-      return;
-    }
-
-    if (needsUpdate) {
-      setTeamAssignments(sanitized);
-    }
-  }, [
-    categoryEmployees,
-    monthlyOffDayStyles,
-    monthlyScaleTypes,
-    settings.customTeamOffDays,
-    settings.numTeams,
-    settings.offDayStyle,
-    settings.rotationMode,
-    settings.scaleType,
-    teamAssignments,
-  ]);
-
   // 5. Stored schedules by month: key "YYYY-M" -> empId -> dayNumber -> boolean (true = Folga)
   // Carrega todas as escalas gravadas no banco de dados local
   const [monthlySchedules, setMonthlySchedules] = useState<
@@ -611,10 +395,14 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       if (savedAss) savedAssignments = JSON.parse(savedAss);
     } catch {}
 
+    const now = new Date();
+    const initYear = now.getFullYear();
+    const initMonth = now.getMonth();
+
     return {
-      '2026-10': buildInitialSchedule(
-        2026,
-        10,
+      [`${initYear}-${initMonth}`]: buildInitialSchedule(
+        initYear,
+        initMonth,
         employees,
         shift.id,
         roleName,
@@ -627,6 +415,137 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       ),
     };
   });
+
+  // Garante que colaboradores já alocados permaneçam na mesma equipe quando outro colaborador
+  // for cadastrado ou excluído, sincronizando teamAssignments, monthlyTeamAssignments e monthlySchedules
+  useEffect(() => {
+    const safeNum = Math.max(1, Math.min(settings.numTeams, TEAMS.length));
+    const validIds = new Set(categoryEmployees.map((e) => e.id));
+
+    let nextMasterTeams = teamAssignments;
+    let masterChanged = false;
+
+    if (!hasValidTeamAssignments(teamAssignments, safeNum, validIds)) {
+      if (categoryEmployees.length > 0) {
+        const freshDist = distributeEmployeesToTeams(categoryEmployees, safeNum, vacationEmpIds);
+        const rebalanced: Record<number, string[]> = {};
+        for (let i = 0; i < safeNum; i++) rebalanced[i] = [];
+        freshDist.forEach(({ team, members }) => {
+          rebalanced[team.id] = members.map((m) => m.id);
+        });
+        nextMasterTeams = rebalanced;
+        masterChanged = true;
+      }
+    } else {
+      const synced = syncTeamAssignmentsWithEmployees(teamAssignments, safeNum, categoryEmployees);
+      if (synced.changed) {
+        nextMasterTeams = synced.updated;
+        masterChanged = true;
+      }
+    }
+
+    if (masterChanged) {
+      setTeamAssignments(nextMasterTeams);
+    }
+
+    const nextMonthlyTeams: Record<string, Record<number, string[]>> = { ...monthlyTeamAssignments };
+    let monthlyTeamsChanged = false;
+
+    const relevantMonths = new Set<string>([
+      ...Object.keys(nextMonthlyTeams),
+      ...Object.entries(monthlySchedules)
+        .filter(([, data]) => data && Object.keys(data).length > 0)
+        .map(([k]) => k),
+    ]);
+
+    relevantMonths.forEach((mKey) => {
+      const existingMap = nextMonthlyTeams[mKey];
+      if (hasValidTeamAssignments(existingMap, safeNum, validIds)) {
+        const synced = syncTeamAssignmentsWithEmployees(existingMap, safeNum, categoryEmployees);
+        if (synced.changed) {
+          nextMonthlyTeams[mKey] = synced.updated;
+          monthlyTeamsChanged = true;
+        }
+      } else if (
+        monthlySchedules[mKey] &&
+        Object.keys(monthlySchedules[mKey]).length > 0 &&
+        hasValidTeamAssignments(nextMasterTeams, safeNum, validIds)
+      ) {
+        // Fixa o mapa sincronizado para meses já gerados, evitando deslocar quem já tem escala
+        nextMonthlyTeams[mKey] = nextMasterTeams;
+        monthlyTeamsChanged = true;
+      }
+    });
+
+    if (monthlyTeamsChanged) {
+      setMonthlyTeamAssignments(nextMonthlyTeams);
+    }
+
+    // Popula folgas apenas para colaboradores novos que ainda não têm escala nos meses já gerados
+    setMonthlySchedules((prev) => {
+      const next = { ...prev };
+      let hasChanges = false;
+
+      Object.keys(next).forEach((mKey) => {
+        const monthSchedule = { ...next[mKey] };
+        if (Object.keys(monthSchedule).length === 0) return;
+
+        const monthTeams = nextMonthlyTeams[mKey] || nextMasterTeams;
+        const missingEmployees = categoryEmployees.filter((emp) => !monthSchedule[emp.id]);
+        if (missingEmployees.length === 0) return;
+
+        const [yStr, mStr] = mKey.split('-');
+        const y = Number(yStr);
+        const m = Number(mStr);
+        const daysInM = new Date(y, m + 1, 0).getDate();
+        const mScale = monthlyScaleTypes[mKey] || settings.scaleType;
+        const monthOffDayStyle = monthlyOffDayStyles[mKey] || settings.offDayStyle || 'consecutive';
+
+        missingEmployees.forEach((emp) => {
+          let empTeamId = 0;
+          for (let t = 0; t < safeNum; t++) {
+            if ((monthTeams[t] || []).includes(emp.id)) {
+              empTeamId = t;
+              break;
+            }
+          }
+
+          monthSchedule[emp.id] = buildTransferredEmployeeSchedule({
+            daysInMonth: daysInM,
+            year: y,
+            month: m,
+            targetTeamId: empTeamId,
+            targetTeamMemberIds: monthTeams[empTeamId] || [],
+            sourceEmpId: emp.id,
+            monthSchedule,
+            scaleType: mScale,
+            numTeams: settings.numTeams,
+            offDayStyle: monthOffDayStyle,
+            rotationMode: settings.rotationMode ?? 'weekly_rotation',
+            customTeamOffDays: settings.customTeamOffDays,
+          });
+          hasChanges = true;
+        });
+
+        next[mKey] = monthSchedule;
+      });
+
+      return hasChanges ? next : prev;
+    });
+  }, [
+    categoryEmployees,
+    monthlyOffDayStyles,
+    monthlyScaleTypes,
+    monthlySchedules,
+    monthlyTeamAssignments,
+    settings.customTeamOffDays,
+    settings.numTeams,
+    settings.offDayStyle,
+    settings.rotationMode,
+    settings.scaleType,
+    teamAssignments,
+    vacationEmpIds,
+  ]);
 
   // Salva no banco de dados local (localStorage) e sincroniza meses modificados com nuvem/servidor
   useEffect(() => {
@@ -793,16 +712,18 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
 
     const globallyAssignedEmpIds = new Set<string>();
 
+    const validEmpIds = new Set(uniqueCategoryEmployees.map((e) => e.id));
+
     // 1. Obtém o mapeamento específico do mês visualizado
     let activeAssignments = monthlyTeamAssignments[currentMonthKey];
 
-    // Se não existir ou for desbalanceado/corrompido, usa o teamAssignments mestre
-    if (!activeAssignments || !isTeamDistributionBalanced(activeAssignments, safeNumTeams, uniqueCategoryEmployees.length, vacationEmpIds)) {
+    // Se não existir ou estiver estruturalmente inválido, usa o teamAssignments mestre
+    if (!hasValidTeamAssignments(activeAssignments, safeNumTeams, validEmpIds)) {
       activeAssignments = teamAssignments;
     }
 
-    // Se teamAssignments mestre também não estiver perfeitamente balanceado, redistribui de forma limpa e inteligente
-    if (!isTeamDistributionBalanced(activeAssignments, safeNumTeams, uniqueCategoryEmployees.length, vacationEmpIds)) {
+    // Se teamAssignments mestre também estiver inválido, redistribui de forma limpa e inteligente
+    if (!hasValidTeamAssignments(activeAssignments, safeNumTeams, validEmpIds)) {
       const freshDist = distributeEmployeesToTeams(uniqueCategoryEmployees, safeNumTeams, vacationEmpIds);
       const balancedMap: Record<number, string[]> = {};
       for (let i = 0; i < safeNumTeams; i++) balancedMap[i] = [];
@@ -922,6 +843,10 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
           settings.customTeamOffDays?.[team.id] === undefined
         ) {
           for (const member of members) {
+            // Colaboradoras com ajuste dominical quinzenal (Art. 386 CLT) podem divergir da equipe em domingos/trocas semanais
+            if (resolveEmployeeGender(member, settings.employeeGenders?.[member.id]).gender === 'F') {
+              continue;
+            }
             const empDays = updatedMonthData[member.id];
             if (!empDays) {
               teamHasAnomaly = true;
@@ -952,6 +877,9 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
         } else {
           // Escala 5x2 Fixa ou com equipes manuais: valida anomalias estruturais
           for (const member of members) {
+            if (resolveEmployeeGender(member, settings.employeeGenders?.[member.id]).gender === 'F') {
+              continue;
+            }
             const empDays = updatedMonthData[member.id];
             if (!empDays) {
               teamHasAnomaly = true;
@@ -984,6 +912,9 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
         // Verifica divergência entre membros da mesma equipe
         if (!teamHasAnomaly) {
           for (const member of members) {
+            if (resolveEmployeeGender(member, settings.employeeGenders?.[member.id]).gender === 'F') {
+              continue;
+            }
             const empDays = updatedMonthData[member.id];
             if (!empDays) continue;
             if (!referenceSchedule) {
@@ -1080,6 +1011,56 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
   const [draggedEmpId, setDraggedEmpId] = useState<string | null>(null);
   const [dragOverEmpId, setDragOverEmpId] = useState<string | null>(null);
   const [dragOverTeamId, setDragOverTeamId] = useState<number | null>(null);
+
+  // Estado e refs para arraste horizontal da tabela ao clicar e segurar (pan)
+  const [isTablePanning, setIsTablePanning] = useState(false);
+  const panStateRef = useRef<{
+    active: boolean;
+    startX: number;
+    startScrollLeft: number;
+    moved: boolean;
+  }>({ active: false, startX: 0, startScrollLeft: 0, moved: false });
+  const suppressNextTableClickRef = useRef(false);
+
+  useEffect(() => {
+    const handleWindowMouseMove = (e: MouseEvent) => {
+      const pan = panStateRef.current;
+      const container = tableContainerRef.current;
+      if (!pan.active || !container) return;
+
+      const deltaX = e.clientX - pan.startX;
+      if (!pan.moved && Math.abs(deltaX) > 5) {
+        pan.moved = true;
+        suppressNextTableClickRef.current = true;
+        setIsTablePanning(true);
+      }
+
+      if (pan.moved) {
+        e.preventDefault();
+        container.scrollLeft = pan.startScrollLeft - deltaX;
+      }
+    };
+
+    const handleWindowMouseUp = () => {
+      if (!panStateRef.current.active) return;
+      const didMove = panStateRef.current.moved;
+      panStateRef.current.active = false;
+      panStateRef.current.moved = false;
+      if (didMove) {
+        setIsTablePanning(false);
+        window.setTimeout(() => {
+          suppressNextTableClickRef.current = false;
+        }, 0);
+      }
+    };
+
+    window.addEventListener('mousemove', handleWindowMouseMove);
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleWindowMouseMove);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+    };
+  }, []);
 
   // Floating menu anchor state (Posição em relação à tela usando getBoundingClientRect)
   const [menuAnchor, setMenuAnchor] = useState<{
@@ -1276,16 +1257,19 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     const movedEmp = categoryEmployees.find((e) => e.id === sourceEmpId);
     if (!movedEmp) return;
 
-    // Identifica a equipe de origem do colaborador
-    let sourceTeamId: number | null = null;
-    for (const [tIdStr, members] of Object.entries(teamAssignments)) {
-      if (members.includes(sourceEmpId)) {
-        sourceTeamId = Number(tIdStr);
-        break;
+    // Identifica a equipe de origem exatamente como exibida no mês visualizado
+    let sourceTeamId: number | null = employeeTeamMap.get(sourceEmpId)?.id ?? null;
+    if (sourceTeamId === null) {
+      const fallbackMap = monthlyTeamAssignments[currentMonthKey] || teamAssignments;
+      for (const [tIdStr, members] of Object.entries(fallbackMap)) {
+        if (members.includes(sourceEmpId)) {
+          sourceTeamId = Number(tIdStr);
+          break;
+        }
       }
     }
     if (sourceTeamId === null) {
-      sourceTeamId = employeeTeamMap.get(sourceEmpId)?.id ?? 0;
+      sourceTeamId = 0;
     }
 
     // Se estiver soltando no mesmo colaborador na mesma equipe, nada a fazer
@@ -1293,95 +1277,67 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       return;
     }
 
-    // Monta o novo mapeamento de equipes garantindo isolamento total entre equipes
-    const currentAssignments = monthlyTeamAssignments[currentMonthKey] || teamAssignments;
-    const nextAssignments: Record<number, string[]> = {};
+    // Monta o novo mapeamento a partir das equipes efetivamente exibidas na tela
+    const currentAssignments: Record<number, string[]> = {};
     for (let i = 0; i < settings.numTeams; i++) {
-      nextAssignments[i] = [...(currentAssignments[i] || [])];
+      currentAssignments[i] = [];
     }
+    distributedTeams.forEach(({ team, members }) => {
+      currentAssignments[team.id] = members.map((m) => m.id);
+    });
 
-    // 1. Remove de QUALQUER equipe onde possa estar (garantindo que fique em apenas 1 equipe e sem duplicatas)
-    for (const tId in nextAssignments) {
-      nextAssignments[tId] = nextAssignments[tId].filter((id: string) => id !== sourceEmpId);
-    }
-
-    // 2. Insere na equipe de destino (equipe de destino fica com 1 a mais, ex: 3 -> 4)
-    if (!nextAssignments[targetTeamId]) {
-      nextAssignments[targetTeamId] = [];
-    }
-
-    if (targetEmpId && targetEmpId !== sourceEmpId) {
-      const targetIdx = nextAssignments[targetTeamId].indexOf(targetEmpId);
-      if (targetIdx !== -1) {
-        nextAssignments[targetTeamId].splice(targetIdx, 0, sourceEmpId);
-      } else {
-        nextAssignments[targetTeamId].push(sourceEmpId);
-      }
-    } else {
-      nextAssignments[targetTeamId].push(sourceEmpId);
-    }
+    const nextAssignments = moveEmployeeInTeamAssignments(
+      currentAssignments,
+      settings.numTeams,
+      sourceEmpId,
+      targetTeamId,
+      targetEmpId
+    );
 
     setMonthlyTeamAssignments((prev) => ({
       ...prev,
       [currentMonthKey]: nextAssignments,
     }));
 
-    // 3. Se mudou de equipe, reajusta as folgas automaticamente APENAS no mês visualizado
+    // Se o mês ainda não tem escala gerada, atualiza também a divisão base do setor
+    if (!isCurrentMonthGenerated) {
+      setTeamAssignments(nextAssignments);
+    }
+
+    // 3. Se mudou de equipe e o mês possui escala gerada, reajusta as folgas automaticamente para a equipe de destino
     if (sourceTeamId !== targetTeamId) {
       const destTeam = TEAMS.find((t: TeamConfig) => t.id === targetTeamId) || TEAMS[targetTeamId];
 
       setMonthlySchedules((prev) => {
-        const next = { ...prev };
-        const monthSchedule = { ...(next[currentMonthKey] || {}) };
+        const monthSchedule = { ...(prev[currentMonthKey] || {}) };
+        if (Object.keys(monthSchedule).length === 0) {
+          return prev;
+        }
+
         const mScale = monthlyScaleTypes[currentMonthKey] || settings.scaleType;
         const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
         const monthOffDayStyle = monthlyOffDayStyles[currentMonthKey] || settings.offDayStyle || 'consecutive';
-        const referenceMemberId = nextAssignments[targetTeamId]?.find(
-          (id) => id !== sourceEmpId && monthSchedule[id]
-        );
-        const referenceSchedule = referenceMemberId ? monthSchedule[referenceMemberId] : undefined;
 
-        // Usa as folgas já existentes no time de destino, se houver.
-        const firstOff = getInitialTeamOffDay(
+        const destPattern = buildTransferredEmployeeSchedule({
+          daysInMonth,
+          year: viewYear,
+          month: viewMonth,
           targetTeamId,
-          settings.numTeams,
-          mScale,
-          settings.customTeamOffDays
-        );
-        const cycleLen =
-          mScale === '5x1' ? 6 : mScale === '5x2' ? 7 : mScale === '6x1' ? 7 : 2;
-        const destPattern: Record<number, boolean> = {};
-        for (let d = 1; d <= daysInMonth; d++) {
-          const existingValue = referenceSchedule?.[d];
-          if (existingValue === true || existingValue === 'FOLGA') {
-            destPattern[d] = true;
-          } else if (existingValue === false || existingValue === 'TRABALHO') {
-            destPattern[d] = false;
-          } else if (
-            mScale === '5x2' &&
-            (monthOffDayStyle === 'interleaved' || settings.customTeamOffDays?.[targetTeamId] === undefined)
-          ) {
-            destPattern[d] = isTeamOff5x2(
-              viewYear,
-              viewMonth,
-              d,
-              targetTeamId,
-              settings.rotationMode ?? 'weekly_rotation',
-              monthOffDayStyle
-            );
-          } else if (mScale === '5x2') {
-            destPattern[d] =
-              ((d - firstOff) % 7 + 7) % 7 === 0 ||
-              ((d - (firstOff + 1)) % 7 + 7) % 7 === 0;
-          } else {
-            destPattern[d] = ((d - firstOff) % cycleLen + cycleLen) % cycleLen === 0;
-          }
-        }
+          targetTeamMemberIds: nextAssignments[targetTeamId] || [],
+          sourceEmpId,
+          monthSchedule,
+          scaleType: mScale,
+          numTeams: settings.numTeams,
+          offDayStyle: monthOffDayStyle,
+          rotationMode: settings.rotationMode ?? 'weekly_rotation',
+          customTeamOffDays: settings.customTeamOffDays,
+        });
 
         monthSchedule[sourceEmpId] = destPattern;
-        next[currentMonthKey] = monthSchedule;
-
-        return next;
+        return {
+          ...prev,
+          [currentMonthKey]: monthSchedule,
+        };
       });
 
       showToast(
@@ -1413,10 +1369,42 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     handleMoveCollaborator(emp.id, targetTeamId);
   };
 
+  // Handlers de arraste horizontal da tabela (clicar e segurar)
+  const handleTableMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const container = tableContainerRef.current;
+    if (!container) return;
+
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[draggable="true"], [data-no-pan="true"], button, input, select, textarea, a')) {
+      return;
+    }
+
+    panStateRef.current = {
+      active: true,
+      startX: e.clientX,
+      startScrollLeft: container.scrollLeft,
+      moved: false,
+    };
+    suppressNextTableClickRef.current = false;
+  };
+
+  const handleTableClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressNextTableClickRef.current) {
+      suppressNextTableClickRef.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
   // Handlers de Drag and Drop
   const handleDragStart = (e: React.DragEvent, empId: string) => {
     e.dataTransfer.setData('text/plain', empId);
     e.dataTransfer.effectAllowed = 'move';
+    const row = (e.currentTarget as HTMLElement).closest('tr');
+    if (row && e.dataTransfer.setDragImage) {
+      e.dataTransfer.setDragImage(row, 40, 20);
+    }
     setDraggedEmpId(empId);
   };
 
@@ -1477,7 +1465,8 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     compensatorySunday: CompensatorySundayMode = 'auto',
     explicitTeams?: { team: TeamConfig; members: Employee[] }[],
     targetScaleType?: ScaleType,
-    offDayStyle?: OffDayStyle
+    offDayStyle?: OffDayStyle,
+    femaleBiweeklySunday: boolean = false
   ) => {
     const targetKey = `${targetYear}-${targetMonth}`;
     const daysInTarget = new Date(targetYear, targetMonth + 1, 0).getDate();
@@ -1545,12 +1534,13 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     // e o ciclo de folgas de cada equipe CONTINUA exatamente de onde parou no mês anterior!
     if (mode === 'continuidade' && prevMonthData) {
       const safeNumTeams = Math.max(1, Math.min(cfg.numTeams, TEAMS.length));
+      const validEmpIds = new Set(uniqueCategoryEmployees.map((e) => e.id));
       let sourceTeamsMap = monthlyTeamAssignments[pKey];
 
-      if (!sourceTeamsMap || !isTeamDistributionBalanced(sourceTeamsMap, safeNumTeams, uniqueCategoryEmployees.length, vacationEmpIds)) {
+      if (!hasValidTeamAssignments(sourceTeamsMap, safeNumTeams, validEmpIds)) {
         sourceTeamsMap = teamAssignments;
       }
-      if (!isTeamDistributionBalanced(sourceTeamsMap, safeNumTeams, uniqueCategoryEmployees.length, vacationEmpIds)) {
+      if (!hasValidTeamAssignments(sourceTeamsMap, safeNumTeams, validEmpIds)) {
         const fresh = distributeEmployeesToTeams(uniqueCategoryEmployees, safeNumTeams, vacationEmpIds);
         const map: Record<number, string[]> = {};
         for (let i = 0; i < safeNumTeams; i++) map[i] = [];
@@ -1756,9 +1746,24 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       });
     }
 
+    // Regra Art. 386 CLT: garante domingo quinzenal para colaboradoras identificadas como Feminino ('F')
+    const finalMonthData =
+      compensatorySunday === 'auto' && femaleBiweeklySunday
+        ? applyFemaleBiweeklySundayRule({
+            employees: uniqueCategoryEmployees,
+            schedule: newMonthData,
+            year: targetYear,
+            month: targetMonth,
+            scaleType: effectiveScaleType,
+            previousMonthSchedule: prevMonthData,
+            previousMonthDays: prevMonthTotalDays,
+            genderOverrides: cfg.employeeGenders,
+          })
+        : newMonthData;
+
     setMonthlySchedules((prev) => ({
       ...prev,
-      [targetKey]: newMonthData,
+      [targetKey]: finalMonthData,
     }));
 
     setViewMonth(targetMonth);
@@ -1785,7 +1790,8 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       options.compensatorySunday ?? 'auto',
       undefined,
       options.targetScaleType,
-      options.offDayStyle
+      options.offDayStyle,
+      options.femaleBiweeklySunday ?? false
     );
 
     if (options.mode === 'manual') {
@@ -1874,6 +1880,31 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     }));
     showToast(`⚖️ Equipes rebalanceadas: ${categoryEmployees.length} colaboradores distribuídos de forma equilibrada!`);
   };
+
+  // Atualiza sexo do colaborador (salva no settings do setor para sincronizar em nuvem + master de colaboradores)
+  const handleChangeEmployeeGender = (emp: Employee, gender: EmployeeGender | undefined) => {
+    setSettings((prev) => {
+      const nextOverrides = { ...(prev.employeeGenders || {}) };
+      if (gender) {
+        nextOverrides[emp.id] = gender;
+      } else {
+        delete nextOverrides[emp.id];
+      }
+      return {
+        ...prev,
+        employeeGenders: nextOverrides,
+      };
+    });
+    onUpdateEmployeeGender?.(emp.id, gender);
+    const label = gender === 'F' ? 'Feminino (♀)' : gender === 'M' ? 'Masculino (♂)' : 'Automático';
+    showToast(`Sexo de ${emp.name} definido como ${label}.`);
+  };
+
+  const femaleEmployeesCount = useMemo(() => {
+    return categoryEmployees.filter(
+      (e) => resolveEmployeeGender(e, settings.employeeGenders?.[e.id]).gender === 'F'
+    ).length;
+  }, [categoryEmployees, settings.employeeGenders]);
 
   // Obtém as folgas de um colaborador (respeitando escalas salvas no mês visualizado)
   const getEmployeeOffsMap = (empId: string, _teamId?: number): Record<number, boolean | string> => {
@@ -2294,26 +2325,32 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
         ) : (
           /* TABELA ESTILO EXCEL COM SUPORTE A FÉRIAS E ATESTADO */
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div ref={tableContainerRef} className="overflow-x-auto scroll-smooth">
+            <div
+              ref={tableContainerRef}
+              onMouseDown={handleTableMouseDown}
+              onClickCapture={handleTableClickCapture}
+              className={`overflow-x-auto ${isTablePanning ? 'cursor-grabbing' : 'cursor-grab'}`}
+            >
               <table className="border-collapse text-xs w-full select-none">
                 {/* Cabeçalho da Tabela */}
                 <thead>
                   <tr className="bg-slate-50 text-slate-700 border-b border-slate-200">
                     {/* Coluna 1: Matrícula */}
-                    <th className="sticky left-0 z-20 bg-slate-50 border-r border-slate-200 py-3 px-3 text-center font-bold text-[11px] text-slate-600 uppercase tracking-wider min-w-[85px] shadow-xs">
+                    <th data-no-pan="true" className="sticky left-0 z-20 bg-slate-50 border-r border-slate-200 py-3 px-3 text-center font-bold text-[11px] text-slate-600 uppercase tracking-wider min-w-[85px] shadow-xs cursor-default">
                       Matrícula
                     </th>
 
                     {/* Coluna 2: Dom. Folga */}
                     <th
-                      className="sticky left-[85px] z-20 bg-slate-50 border-r border-slate-200 py-3 px-2 text-center font-bold text-[10px] text-slate-600 uppercase tracking-wider min-w-[75px] shadow-xs leading-tight"
+                      data-no-pan="true"
+                      className="sticky left-[85px] z-20 bg-slate-50 border-r border-slate-200 py-3 px-2 text-center font-bold text-[10px] text-slate-600 uppercase tracking-wider min-w-[75px] shadow-xs leading-tight cursor-default"
                       title="Total de domingos de folga no mês"
                     >
                       Dom. Folga
                     </th>
 
                     {/* Coluna 3: Colaborador */}
-                    <th className="sticky left-[160px] z-20 bg-slate-50 border-r border-slate-200 py-2.5 px-4 text-left font-bold text-[11px] text-slate-600 uppercase tracking-wider min-w-[240px] shadow-xs">
+                    <th data-no-pan="true" className="sticky left-[160px] z-20 bg-slate-50 border-r border-slate-200 py-2.5 px-4 text-left font-bold text-[11px] text-slate-600 uppercase tracking-wider min-w-[240px] shadow-xs cursor-default">
                       <div>Colaborador (Clique p/ Opções / Férias)</div>
                       <div className="text-[9px] font-semibold text-emerald-700 normal-case flex items-center gap-1 mt-0.5">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
@@ -2334,7 +2371,9 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                         <th
                           key={col.dateKey}
                           onClick={() => setSelectedDayForMetrics(col.dayNumber)}
-                          className={`border-r border-slate-200 px-1 py-1.5 min-w-[50px] text-center transition-all cursor-pointer select-none hover:bg-blue-100/60 ${
+                          className={`border-r border-slate-200 px-1 py-1.5 min-w-[50px] text-center transition-all select-none hover:bg-blue-100/60 ${
+                            isTablePanning ? 'cursor-grabbing' : 'cursor-pointer'
+                          } ${
                             isToday
                               ? 'bg-blue-100/80 text-blue-900 ring-2 ring-blue-500/50 ring-inset shadow-xs'
                               : isSelected
@@ -2458,8 +2497,6 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                       return (
                         <tr
                           key={emp.id}
-                          draggable={true}
-                          onDragStart={(e) => handleDragStart(e, emp.id)}
                           onDragOver={(e) => handleDragOverRow(e, emp.id, team.id)}
                           onDrop={(e) => handleDropOnRow(e, emp.id, team.id)}
                           onDragEnd={handleDragEnd}
@@ -2472,12 +2509,12 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                           }`}
                         >
                           {/* 1. Matrícula Sticky */}
-                          <td className="sticky left-0 z-10 bg-white border-r border-slate-200 px-3 text-center font-mono text-xs font-semibold text-slate-500 shadow-xs">
+                          <td data-no-pan="true" className="sticky left-0 z-10 bg-white border-r border-slate-200 px-3 text-center font-mono text-xs font-semibold text-slate-500 shadow-xs">
                             {emp.registration || '—'}
                           </td>
 
                           {/* 2. Dom. Folga Sticky */}
-                          <td className="sticky left-[85px] z-10 bg-white border-r border-slate-200 px-2 text-center shadow-xs">
+                          <td data-no-pan="true" className="sticky left-[85px] z-10 bg-white border-r border-slate-200 px-2 text-center shadow-xs">
                             <span
                               className={`inline-block text-xs font-bold px-2 py-0.5 rounded-md ${
                                 sundayOffsCount > 0
@@ -2492,6 +2529,9 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
 
                           {/* 3. Colaborador Sticky (Arrastável e Clicável para Férias/Atestado/Mudar Equipe) */}
                           <td
+                            draggable={true}
+                            onDragStart={(e) => handleDragStart(e, emp.id)}
+                            data-no-pan="true"
                             className={`sticky left-[160px] z-10 bg-white border-r border-slate-200 px-3 py-1 shadow-xs border-l-4 ${team.borderLeftColor}`}
                           >
                             <div
@@ -2522,6 +2562,14 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                                     <span className="font-bold text-slate-900 block text-xs truncate group-hover:text-blue-600">
                                       {emp.name}
                                     </span>
+                                    {resolveEmployeeGender(emp, settings.employeeGenders?.[emp.id]).gender === 'F' && (
+                                      <span
+                                        className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-pink-50 text-pink-700 border border-pink-200 shrink-0"
+                                        title="Colaboradora (Art. 386 CLT: revezamento dominical quinzenal)"
+                                      >
+                                        ♀
+                                      </span>
+                                    )}
                                     {activeLeave && (
                                       <span
                                         className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded shrink-0 border ${
@@ -2571,7 +2619,9 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                               <td
                                 key={col.dayNumber}
                                 onClick={(e) => handleOpenCellMenu(e, emp, col.dayNumber, col.dd)}
-                                className={`border-r border-slate-200/80 p-1 text-center cursor-pointer select-none transition-all active:scale-95 ${
+                                className={`border-r border-slate-200/80 p-1 text-center select-none transition-all ${
+                                  isTablePanning ? 'cursor-grabbing' : 'cursor-pointer active:scale-95'
+                                } ${
                                   isTodayCol
                                     ? 'bg-blue-50/50'
                                     : isSelectedCol
@@ -2724,6 +2774,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
           scaleType={currentViewScaleType}
           currentOffDayStyle={currentViewOffDayStyle}
           monthlySchedules={monthlySchedules}
+          femaleCount={femaleEmployeesCount}
           onConfirm={handleConfirmGenerate}
         />
 
@@ -2760,6 +2811,12 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
               ? employeeTeamMap.get(menuAnchor.employee.id)?.id
               : undefined
           }
+          genderOverride={
+            menuAnchor
+              ? settings.employeeGenders?.[menuAnchor.employee.id]
+              : undefined
+          }
+          onChangeGender={handleChangeEmployeeGender}
           onOpenLeaveModal={(emp, leaveType, existingLeave) =>
             handleOpenLeaveModal(emp, leaveType, existingLeave)
           }

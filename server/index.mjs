@@ -22,6 +22,7 @@ export function createDatabase(dbPath = DB_PATH) {
       registration TEXT NOT NULL,
       role TEXT NOT NULL,
       shift_id TEXT NOT NULL,
+      gender TEXT,
       sort_order INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -69,6 +70,12 @@ export function createDatabase(dbPath = DB_PATH) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+
+  try {
+    db.exec('ALTER TABLE employees ADD COLUMN gender TEXT;');
+  } catch {
+    // Coluna já existe em bancos SQLite atualizados
+  }
 
   return db;
 }
@@ -123,7 +130,7 @@ export function createServer(dbPath = DB_PATH) {
   const db = createDatabase(dbPath);
 
   const stmts = {
-    getAllEmployees: db.prepare('SELECT id, name, registration, role, shift_id, sort_order FROM employees ORDER BY sort_order ASC'),
+    getAllEmployees: db.prepare('SELECT id, name, registration, role, shift_id, gender, sort_order FROM employees ORDER BY sort_order ASC'),
     getAllLeaves: db.prepare('SELECT id, employee_id, shift_id, role, type, start_date, end_date, observation FROM employee_leaves'),
     getAllRoleConfigs: db.prepare('SELECT id, shift_id, role, settings, team_assignments, monthly_teams, monthly_scales, monthly_off_day_styles FROM role_configs'),
     getAllMonthlySchedules: db.prepare('SELECT id, shift_id, role, month_key, schedule_data FROM monthly_schedules'),
@@ -134,13 +141,14 @@ export function createServer(dbPath = DB_PATH) {
     getRoleSchedules: db.prepare('SELECT id, shift_id, role, month_key, schedule_data FROM monthly_schedules WHERE shift_id = ? AND role = ?'),
 
     upsertEmployee: db.prepare(`
-      INSERT INTO employees (id, name, registration, role, shift_id, sort_order, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+      INSERT INTO employees (id, name, registration, role, shift_id, gender, sort_order, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
         registration = excluded.registration,
         role = excluded.role,
         shift_id = excluded.shift_id,
+        gender = COALESCE(excluded.gender, employees.gender),
         sort_order = excluded.sort_order,
         updated_at = datetime('now')
     `),
@@ -243,7 +251,7 @@ export function createServer(dbPath = DB_PATH) {
         db.exec('BEGIN;');
         try {
           (snap.employees || []).forEach((e, idx) => {
-            stmts.upsertEmployee.run(e.id, e.name, e.registration, e.role, e.shift_id, e.sort_order ?? idx);
+            stmts.upsertEmployee.run(e.id, e.name, e.registration, e.role, e.shift_id, e.gender ?? null, e.sort_order ?? idx);
           });
           (snap.leaves || []).forEach((l) => {
             stmts.upsertLeave.run(l.id, l.employee_id, l.shift_id, l.role, l.type, l.start_date, l.end_date, l.observation || '');
@@ -297,7 +305,7 @@ export function createServer(dbPath = DB_PATH) {
         db.exec('BEGIN;');
         try {
           rows.forEach((e, idx) => {
-            stmts.upsertEmployee.run(e.id, e.name, e.registration, e.role, e.shift_id, e.sort_order ?? idx);
+            stmts.upsertEmployee.run(e.id, e.name, e.registration, e.role, e.shift_id, e.gender ?? null, e.sort_order ?? idx);
           });
           db.exec('COMMIT;');
         } catch (err) {

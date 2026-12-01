@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import type { ShiftConfig, Employee } from '../types';
+import type { ShiftConfig, Employee, EmployeeGender } from '../types';
 import {
   ArrowLeft,
   UserPlus,
@@ -18,6 +18,7 @@ import {
   downloadEmployeeTemplateExcel,
   type EmployeeImportPreview,
 } from '../utils/employeeImport';
+import { detectGenderFromName, resolveEmployeeGender } from '../utils/gender';
 
 interface EmployeeRegistrationPageProps {
   shift: ShiftConfig;
@@ -26,6 +27,7 @@ interface EmployeeRegistrationPageProps {
   onAddEmployee: (emp: Omit<Employee, 'id'>) => void;
   onImportEmployees?: (emps: Omit<Employee, 'id'>[]) => number;
   onDeleteEmployee: (id: string) => void;
+  onUpdateEmployeeGender?: (empId: string, gender: EmployeeGender | undefined) => void;
   availableRoles?: string[];
 }
 
@@ -38,12 +40,14 @@ export const EmployeeRegistrationPage: React.FC<EmployeeRegistrationPageProps> =
   onAddEmployee,
   onImportEmployees,
   onDeleteEmployee,
+  onUpdateEmployeeGender,
   availableRoles,
 }) => {
   const roles = availableRoles && availableRoles.length > 0 ? availableRoles : ROLES_LIST;
   const [name, setName] = useState('');
   const [registration, setRegistration] = useState('');
   const [role, setRole] = useState(roles[0]);
+  const [genderChoice, setGenderChoice] = useState<'auto' | EmployeeGender>('auto');
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -83,16 +87,21 @@ export const EmployeeRegistrationPage: React.FC<EmployeeRegistrationPageProps> =
     setIsSubmitting(true);
     setErrorMessage(null);
 
+    const resolvedGender =
+      genderChoice === 'auto' ? detectGenderFromName(trimmedName) ?? undefined : genderChoice;
+
     onAddEmployee({
       name: trimmedName,
       registration: trimmedReg,
       role,
       shiftId: shift.id,
+      ...(resolvedGender ? { gender: resolvedGender } : {}),
     });
 
     setSuccessMessage(`Colaborador ${trimmedName} cadastrado com sucesso!`);
     setName('');
     setRegistration('');
+    setGenderChoice('auto');
 
     setTimeout(() => {
       setIsSubmitting(false);
@@ -134,6 +143,7 @@ export const EmployeeRegistrationPage: React.FC<EmployeeRegistrationPageProps> =
       registration: item.registration,
       role: item.role,
       shiftId: item.shiftId,
+      ...(item.gender ? { gender: item.gender } : {}),
     }));
 
     let addedCount = 0;
@@ -199,7 +209,7 @@ export const EmployeeRegistrationPage: React.FC<EmployeeRegistrationPageProps> =
           </h2>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {/* Campo: Nome */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -245,6 +255,33 @@ export const EmployeeRegistrationPage: React.FC<EmployeeRegistrationPageProps> =
                       {r}
                     </option>
                   ))}
+                </select>
+              </div>
+
+              {/* Campo: Sexo (Detecção automática pelo nome + override) */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Sexo (Art. 386 CLT)
+                </label>
+                <select
+                  value={genderChoice}
+                  onChange={(e) => setGenderChoice(e.target.value as 'auto' | EmployeeGender)}
+                  className="w-full bg-slate-50 border border-slate-200 text-sm rounded-xl px-3.5 py-2.5 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 focus:border-transparent transition text-slate-800"
+                >
+                  <option value="auto">
+                    {name.trim()
+                      ? (() => {
+                          const d = detectGenderFromName(name);
+                          return d === 'F'
+                            ? 'Auto: Feminino (♀)'
+                            : d === 'M'
+                            ? 'Auto: Masculino (♂)'
+                            : 'Auto: Não identificado';
+                        })()
+                      : 'Automático (pelo nome)'}
+                  </option>
+                  <option value="F">Feminino (♀)</option>
+                  <option value="M">Masculino (♂)</option>
                 </select>
               </div>
             </div>
@@ -365,6 +402,7 @@ export const EmployeeRegistrationPage: React.FC<EmployeeRegistrationPageProps> =
                         <th className="py-2 px-3 font-semibold">Matrícula</th>
                         <th className="py-2 px-3 font-semibold">Nome</th>
                         <th className="py-2 px-3 font-semibold">Função</th>
+                        <th className="py-2 px-3 font-semibold">Sexo</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -377,6 +415,21 @@ export const EmployeeRegistrationPage: React.FC<EmployeeRegistrationPageProps> =
                             <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded text-[11px] font-semibold">
                               {item.role}
                             </span>
+                          </td>
+                          <td className="py-1.5 px-3">
+                            {item.gender === 'F' ? (
+                              <span className="bg-pink-50 text-pink-700 border border-pink-200 px-2 py-0.5 rounded text-[11px] font-bold">
+                                ♀ Fem {item.genderSource === 'auto' ? '(auto)' : ''}
+                              </span>
+                            ) : item.gender === 'M' ? (
+                              <span className="bg-sky-50 text-sky-700 border border-sky-200 px-2 py-0.5 rounded text-[11px] font-semibold">
+                                ♂ Masc {item.genderSource === 'auto' ? '(auto)' : ''}
+                              </span>
+                            ) : (
+                              <span className="bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded text-[11px] font-semibold">
+                                ? Indef.
+                              </span>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -456,11 +509,15 @@ export const EmployeeRegistrationPage: React.FC<EmployeeRegistrationPageProps> =
                     <th className="py-3 px-5 font-semibold">Nome</th>
                     <th className="py-3 px-4 font-semibold">Matrícula</th>
                     <th className="py-3 px-4 font-semibold">Função</th>
+                    <th className="py-3 px-4 font-semibold">Sexo</th>
                     <th className="py-3 px-5 font-semibold text-right">Ação</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredShiftEmployees.map((emp) => (
+                  {filteredShiftEmployees.map((emp) => {
+                    const { gender, source } = resolveEmployeeGender(emp);
+                    const nextGender: EmployeeGender = gender === 'F' ? 'M' : 'F';
+                    return (
                     <tr key={emp.id} className="hover:bg-slate-50/60 transition-colors">
                       <td className="py-3 px-5 font-bold text-slate-900">{emp.name}</td>
                       <td className="py-3 px-4 font-mono text-slate-600">{emp.registration}</td>
@@ -468,6 +525,23 @@ export const EmployeeRegistrationPage: React.FC<EmployeeRegistrationPageProps> =
                         <span className="inline-block bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-md font-semibold text-[11px] border border-slate-200/60">
                           {emp.role}
                         </span>
+                      </td>
+                      <td className="py-3 px-4">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateEmployeeGender?.(emp.id, nextGender)}
+                          title="Clique para alternar entre Feminino e Masculino"
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border transition cursor-pointer ${
+                            gender === 'F'
+                              ? 'bg-pink-50 text-pink-700 border-pink-200 hover:bg-pink-100'
+                              : gender === 'M'
+                              ? 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
+                              : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
+                          }`}
+                        >
+                          <span>{gender === 'F' ? '♀ Feminino' : gender === 'M' ? '♂ Masculino' : '? Definir'}</span>
+                          {source === 'auto' && <span className="opacity-70 font-normal">(auto)</span>}
+                        </button>
                       </td>
                       <td className="py-3 px-5 text-right">
                         <button
@@ -479,7 +553,8 @@ export const EmployeeRegistrationPage: React.FC<EmployeeRegistrationPageProps> =
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

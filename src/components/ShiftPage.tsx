@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { ShiftConfig, Employee } from '../types';
+import type { ShiftConfig, Employee, EmployeeGender } from '../types';
 import { EmployeeRegistrationPage } from './EmployeeRegistrationPage';
 import { RoleSchedulePage } from './RoleSchedulePage';
 import { DailyStaffingPage } from './DailyStaffingPage';
@@ -15,6 +15,7 @@ interface ShiftPageProps {
   onImportEmployees?: (emps: Omit<Employee, 'id'>[]) => number;
   onDeleteEmployee: (id: string) => void;
   onReorderEmployees?: (newEmployees: Employee[]) => void;
+  onUpdateEmployeeGender?: (empId: string, gender: EmployeeGender | undefined) => void;
   syncTick?: number;
   onPullFromCloud?: () => void;
 }
@@ -53,6 +54,7 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
   onImportEmployees,
   onDeleteEmployee,
   onReorderEmployees,
+  onUpdateEmployeeGender,
   syncTick = 0,
   onPullFromCloud,
 }) => {
@@ -68,6 +70,7 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
         onAddEmployee={onAddEmployee}
         onImportEmployees={onImportEmployees}
         onDeleteEmployee={onDeleteEmployee}
+        onUpdateEmployeeGender={onUpdateEmployeeGender}
       />
     );
   }
@@ -106,6 +109,7 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
           onGoToRegistration={() => setActiveCardId('cadastro')}
           employees={employees}
           onReorderEmployees={onReorderEmployees}
+          onUpdateEmployeeGender={onUpdateEmployeeGender}
           syncTick={syncTick}
         />
       );

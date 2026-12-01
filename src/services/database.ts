@@ -1,6 +1,7 @@
 import type {
   CategoryScheduleSettings,
   Employee,
+  EmployeeGender,
   EmployeeLeave,
   OffDayStyle,
   ScaleType,
@@ -14,7 +15,7 @@ export interface RoleConfigRecord {
   id: string;
   shift_id: string;
   role: string;
-  settings: CategoryScheduleSettings | Record<string, never>;
+  settings: Partial<CategoryScheduleSettings>;
   team_assignments: Record<number, string[]>;
   monthly_teams: Record<string, Record<number, string[]>>;
   monthly_scales: Record<string, ScaleType>;
@@ -35,6 +36,7 @@ export interface EmployeeRow {
   registration: string;
   role: string;
   shift_id: string;
+  gender?: EmployeeGender | null;
   sort_order: number;
 }
 
@@ -122,6 +124,7 @@ class SupabaseAdapter implements RemoteAdapter {
   readonly driver: StorageDriver = 'supabase';
   private readonly restBase: string;
   private readonly key: string;
+  private supportsEmployeeGenderColumn = true;
 
   constructor(url: string, anonKey: string) {
     this.restBase = `${url}/rest/v1`;
@@ -196,7 +199,34 @@ class SupabaseAdapter implements RemoteAdapter {
   }
 
   async upsertEmployees(rows: EmployeeRow[]): Promise<void> {
-    await this.upsertRows('employees', rows);
+    if (rows.length === 0) return;
+    if (!this.supportsEmployeeGenderColumn) {
+      const stripped = rows.map(({ gender: _g, ...rest }) => rest);
+      await this.upsertRows('employees', stripped);
+      return;
+    }
+    // Garante chaves idênticas em todo o lote (exigência do PostgREST para bulk upsert)
+    const normalized = rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      registration: r.registration,
+      role: r.role,
+      shift_id: r.shift_id,
+      gender: r.gender ?? null,
+      sort_order: r.sort_order,
+    }));
+    try {
+      await this.upsertRows('employees', normalized);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('(400)') || msg.includes('gender') || msg.includes('PGRST102')) {
+        this.supportsEmployeeGenderColumn = false;
+        const stripped = normalized.map(({ gender: _g, ...rest }) => rest);
+        await this.upsertRows('employees', stripped);
+        return;
+      }
+      throw err;
+    }
   }
 
   async deleteEmployee(id: string): Promise<void> {
@@ -247,7 +277,7 @@ class SupabaseAdapter implements RemoteAdapter {
 
   async pushAll(snapshot: RemoteSnapshot): Promise<void> {
     await Promise.all([
-      this.upsertRows('employees', snapshot.employees),
+      this.upsertEmployees(snapshot.employees),
       this.upsertRows('employee_leaves', snapshot.leaves),
       this.upsertRows('role_configs', snapshot.roleConfigs),
       this.upsertRows('monthly_schedules', snapshot.monthlySchedules),
@@ -362,6 +392,7 @@ export function collectSnapshotFromLocalCache(fallbackEmployees: Employee[]): Re
       registration: emp.registration,
       role: emp.role,
       shift_id: emp.shiftId,
+      gender: emp.gender ?? null,
       sort_order: idx,
     })
   );
@@ -429,7 +460,7 @@ export function collectSnapshotFromLocalCache(fallbackEmployees: Employee[]): Re
     const settingsMeta = matchPrefix('escala_db_settings_v4_');
     if (settingsMeta) {
       const cfg = ensureRoleConfig(settingsMeta.shiftId, settingsMeta.safeRole);
-      cfg.settings = parseJsonSafe<CategoryScheduleSettings | Record<string, never>>(raw, {});
+      cfg.settings = parseJsonSafe<Partial<CategoryScheduleSettings>>(raw, {});
       continue;
     }
 
@@ -517,13 +548,39 @@ function hydrateLocalCacheFromSnapshot(snapshot: RemoteSnapshot): Employee[] | n
 
   let employees: Employee[] | null = null;
   if (snapshot.employees.length > 0) {
-    employees = snapshot.employees.map((r) => ({
-      id: r.id,
-      name: r.name,
-      registration: r.registration,
-      role: r.role,
-      shiftId: r.shift_id as Employee['shiftId'],
-    }));
+    const localEmployees = parseJsonSafe<Employee[]>(localStorage.getItem(STORAGE_KEY_EMPLOYEES), []);
+    const localGenderById = new Map<string, EmployeeGender>();
+    localEmployees.forEach((le) => {
+      if (le.gender === 'F' || le.gender === 'M') {
+        localGenderById.set(le.id, le.gender);
+      }
+    });
+    const roleGenderById = new Map<string, EmployeeGender>();
+    snapshot.roleConfigs.forEach((cfg) => {
+      const genders = (cfg.settings as CategoryScheduleSettings | undefined)?.employeeGenders;
+      if (genders && typeof genders === 'object') {
+        Object.entries(genders).forEach(([empId, g]) => {
+          if (g === 'F' || g === 'M') {
+            roleGenderById.set(empId, g);
+          }
+        });
+      }
+    });
+
+    employees = snapshot.employees.map((r) => {
+      const gender =
+        r.gender === 'F' || r.gender === 'M'
+          ? r.gender
+          : roleGenderById.get(r.id) ?? localGenderById.get(r.id);
+      return {
+        id: r.id,
+        name: r.name,
+        registration: r.registration,
+        role: r.role,
+        shiftId: r.shift_id as Employee['shiftId'],
+        ...(gender ? { gender } : {}),
+      };
+    });
     localStorage.setItem(STORAGE_KEY_EMPLOYEES, JSON.stringify(employees));
   }
 
@@ -749,6 +806,7 @@ export const db = {
       registration: emp.registration,
       role: emp.role,
       shift_id: emp.shiftId,
+      gender: emp.gender ?? null,
       sort_order: idx,
     }));
     await adapter.upsertEmployees(rows);
@@ -771,6 +829,66 @@ export const db = {
       observation: l.observation || '',
     }));
     await adapter.replaceRoleLeaves(shiftId, roleName, rows);
+  },
+
+  async syncEmployeeGenderOverrides(
+    shiftId: string,
+    roleName: string,
+    updates: Record<string, EmployeeGender | undefined>
+  ): Promise<void> {
+    const safeRole = getSafeRoleKey(roleName);
+    const settingsKey = `escala_db_settings_v4_${shiftId}_${safeRole}`;
+    let currentSettings: Partial<CategoryScheduleSettings> = {};
+    if (hasLocalStorage()) {
+      currentSettings = parseJsonSafe<Partial<CategoryScheduleSettings>>(
+        localStorage.getItem(settingsKey),
+        {}
+      );
+    }
+
+    const nextOverrides: Record<string, EmployeeGender> = {
+      ...(currentSettings.employeeGenders || {}),
+    };
+    Object.entries(updates).forEach(([empId, g]) => {
+      if (g === 'F' || g === 'M') {
+        nextOverrides[empId] = g;
+      } else {
+        delete nextOverrides[empId];
+      }
+    });
+
+    const nextSettings: Partial<CategoryScheduleSettings> = {
+      ...currentSettings,
+      employeeGenders: nextOverrides,
+    };
+    if (hasLocalStorage()) {
+      localStorage.setItem(settingsKey, JSON.stringify(nextSettings));
+    }
+
+    if (!adapter) return;
+    const remoteRole = await adapter.fetchRole(shiftId, roleName);
+    const existingCfg = remoteRole.roleConfig;
+    const mergedOverrides: Record<string, EmployeeGender> = {
+      ...((existingCfg?.settings as CategoryScheduleSettings | undefined)?.employeeGenders || {}),
+      ...nextOverrides,
+    };
+    Object.entries(updates).forEach(([empId, g]) => {
+      if (!g) delete mergedOverrides[empId];
+    });
+
+    await adapter.upsertRoleConfig({
+      id: makeRoleConfigId(shiftId, roleName),
+      shift_id: shiftId,
+      role: safeRole,
+      settings: {
+        ...(existingCfg?.settings || currentSettings),
+        employeeGenders: mergedOverrides,
+      },
+      team_assignments: existingCfg?.team_assignments || {},
+      monthly_teams: existingCfg?.monthly_teams || {},
+      monthly_scales: existingCfg?.monthly_scales || {},
+      monthly_off_day_styles: existingCfg?.monthly_off_day_styles || {},
+    });
   },
 
   async syncRoleConfig(

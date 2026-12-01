@@ -1,6 +1,7 @@
 import React from 'react';
-import type { Employee, EmployeeLeave, LeaveType } from '../../types';
+import type { Employee, EmployeeGender, EmployeeLeave, LeaveType } from '../../types';
 import type { TeamConfig } from '../../utils/teams';
+import { resolveEmployeeGender } from '../../utils/gender';
 import { Trash2, ArrowUpDown, Edit3 } from 'lucide-react';
 
 interface MenuAnchor {
@@ -15,6 +16,8 @@ interface EmployeeContextMenuProps {
   employeeLeaves: EmployeeLeave[];
   distributedTeams: { team: TeamConfig; members: Employee[] }[];
   currentTeamId?: number;
+  genderOverride?: EmployeeGender;
+  onChangeGender?: (emp: Employee, gender: EmployeeGender | undefined) => void;
   onOpenLeaveModal: (emp: Employee, leaveType: LeaveType, existingLeave?: EmployeeLeave | null) => void;
   onRemoveLeave: (leaveId: string) => void;
   onMoveToTeam: (emp: Employee, targetTeamId: number) => void;
@@ -26,6 +29,8 @@ export const EmployeeContextMenu: React.FC<EmployeeContextMenuProps> = ({
   employeeLeaves,
   distributedTeams,
   currentTeamId,
+  genderOverride,
+  onChangeGender,
   onOpenLeaveModal,
   onRemoveLeave,
   onMoveToTeam,
@@ -33,6 +38,7 @@ export const EmployeeContextMenu: React.FC<EmployeeContextMenuProps> = ({
   if (!menuAnchor) return null;
 
   const emp = menuAnchor.employee;
+  const { gender: resolvedGender, source: genderSource } = resolveEmployeeGender(emp, genderOverride);
 
   return (
     <>
@@ -212,6 +218,45 @@ export const EmployeeContextMenu: React.FC<EmployeeContextMenuProps> = ({
               </div>
             </div>
           </button>
+
+          {/* Opção Rápida: Sexo / Regra Art. 386 CLT */}
+          {onChangeGender && (
+            <div className="border-t border-slate-100 pt-2 mt-1">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block px-1 mb-1.5">
+                Sexo / Domingo Quinzenal {genderSource === 'auto' ? '(Auto pelo nome)' : ''}:
+              </span>
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeGender(emp, 'F');
+                    onClose();
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                    resolvedGender === 'F'
+                      ? 'bg-pink-50 text-pink-700 border-pink-300'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  ♀ Feminino
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeGender(emp, 'M');
+                    onClose();
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                    resolvedGender === 'M'
+                      ? 'bg-sky-50 text-sky-700 border-sky-300'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  ♂ Masculino
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Opção Rápida: Mover para outra Equipe */}
           <div className="border-t border-slate-100 pt-2 mt-1">

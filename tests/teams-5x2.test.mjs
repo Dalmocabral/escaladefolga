@@ -24,7 +24,16 @@ execFileSync(tscBinary, [
 ], { cwd: resolve(testDir, '..'), stdio: 'pipe', shell: process.platform === 'win32' });
 const modulePath = join(tempDir, 'teams.mjs');
 await rename(join(tempDir, 'utils', 'teams.js'), modulePath);
-const { buildInitialSchedule, distributeEmployeesToTeams, enforce5x2TeamContinuity, isTeamOff5x2 } = await import(
+const {
+  buildInitialSchedule,
+  buildTransferredEmployeeSchedule,
+  distributeEmployeesToTeams,
+  enforce5x2TeamContinuity,
+  hasValidTeamAssignments,
+  isTeamOff5x2,
+  moveEmployeeInTeamAssignments,
+  syncTeamAssignmentsWithEmployees,
+} = await import(
   pathToFileURL(modulePath).href
 );
 
@@ -267,17 +276,19 @@ test('continuidade na escala 5x2 intercalada não gera folgas consecutivas nem 3
     'interleaved'
   );
 
-  assert.equal(adjusted[1], true);
-  assert.equal(adjusted[2], false);
+  // 5 dias trabalhados no fim de novembro (26..30): no dia 02/12 atinge 7º dia e antecipa a folga do dia 03/12
+  assert.equal(adjusted[1], false);
+  assert.equal(adjusted[2], true);
   assert.equal(adjusted[3], false);
-  assert.equal(adjusted[4], true);
 
   for (let day = 1; day < 31; day++) {
     assert.ok(!(adjusted[day] && adjusted[day + 1]), `Dia ${day} e ${day + 1} não podem ser folgas consecutivas`);
   }
 
-  const first7OffCount = [1, 2, 3, 4, 5, 6, 7].filter((d) => adjusted[d]).length;
-  assert.equal(first7OffCount, 2, 'Primeiros 7 dias devem ter exatamente 2 folgas na escala 5x2');
+  const decWeek1OffCount = [7, 8, 9, 10, 11, 12, 13].filter((d) => adjusted[d]).length;
+  assert.equal(decWeek1OffCount, 2, 'Semana completa Seg-Dom (07-13/12) deve ter exatamente 2 folgas na escala 5x2');
+  const decWeek2OffCount = [14, 15, 16, 17, 18, 19, 20].filter((d) => adjusted[d]).length;
+  assert.equal(decWeek2OffCount, 2, 'Semana completa Seg-Dom (14-20/12) deve ter exatamente 2 folgas na escala 5x2');
 
   let streak = 5;
   for (let day = 1; day <= 31; day++) {
@@ -310,10 +321,10 @@ test('distribuição inteligente equilibra colaboradores ativos (5 equipes de 5 
   assert.ok(Math.max(...activeSizes) - Math.min(...activeSizes) <= 1);
 });
 
-test('especificação técnica 5x2 rotativa intercalada: checklist de validação em Dezembro/2026', () => {
-  // 1. Cada fatia de 7 dias completos ([0:7], [7:14], [14:21], [21:28]) tem exatamente 2 folgas para todo colaborador
+test('especificação técnica 5x2 rotativa intercalada: checklist de validação em Dezembro/2026 (blocos Segunda a Domingo)', () => {
+  // 1. Cada semana civil completa de Segunda a Domingo (30/11-06/12, 07-13, 14-20, 21-27, 28/12-03/01) tem exatamente 2 folgas para todo colaborador
   // 2. A maior sequência contínua de trabalho tem comprimento <= 4
-  // 3. Efetivo ativo trabalhando sempre entre 25 e 27 colaboradores por dia
+  // 3. Efetivo ativo trabalhando sempre entre 26 e 27 colaboradores por dia (com 37 ativos)
   // 4. Zero folgas consecutivas dentro ou entre semanas
   const employees = Array.from({ length: 40 }, (_, index) => ({ id: `emp-${index}` }));
   const vacationIds = ['emp-0', 'emp-1', 'emp-2']; // 3 em férias, 37 ativos
@@ -328,11 +339,18 @@ test('especificação técnica 5x2 rotativa intercalada: checklist de validaçã
       monthSchedule.push(isOff(new Date(Date.UTC(2026, 11, day)), teamId, 'weekly_rotation', 'interleaved'));
     }
 
-    // Fatias de 7 dias completos
-    assert.equal(monthSchedule.slice(0, 7).filter(Boolean).length, 2, `Equipe ${teamId} fatia 1-7`);
-    assert.equal(monthSchedule.slice(7, 14).filter(Boolean).length, 2, `Equipe ${teamId} fatia 8-14`);
-    assert.equal(monthSchedule.slice(14, 21).filter(Boolean).length, 2, `Equipe ${teamId} fatia 15-21`);
-    assert.equal(monthSchedule.slice(21, 28).filter(Boolean).length, 2, `Equipe ${teamId} fatia 22-28`);
+    // Semanas completas de Segunda a Domingo em Dezembro/2026: 07-13, 14-20, 21-27
+    const nov30Off = isOff(new Date(Date.UTC(2026, 10, 30)), teamId, 'weekly_rotation', 'interleaved');
+    const week1Count = (nov30Off ? 1 : 0) + monthSchedule.slice(0, 6).filter(Boolean).length;
+    assert.equal(week1Count, 2, `Equipe ${teamId} semana Seg-Dom 30/11-06/12`);
+    assert.equal(monthSchedule.slice(6, 13).filter(Boolean).length, 2, `Equipe ${teamId} semana Seg-Dom 07-13/12`);
+    assert.equal(monthSchedule.slice(13, 20).filter(Boolean).length, 2, `Equipe ${teamId} semana Seg-Dom 14-20/12`);
+    assert.equal(monthSchedule.slice(20, 27).filter(Boolean).length, 2, `Equipe ${teamId} semana Seg-Dom 21-27/12`);
+    const jan1to3Count = [1, 2, 3].filter((d) =>
+      isOff(new Date(Date.UTC(2027, 0, d)), teamId, 'weekly_rotation', 'interleaved')
+    ).length;
+    const week5Count = monthSchedule.slice(27, 31).filter(Boolean).length + jan1to3Count;
+    assert.equal(week5Count, 2, `Equipe ${teamId} semana Seg-Dom 28/12-03/01`);
 
     // Zero folgas consecutivas
     for (let i = 0; i < 30; i++) {
@@ -411,4 +429,137 @@ test('escala 5x2 rotativa intercalada garante estabilidade estrita [floor(5N/7),
       );
     }
   }
+});
+
+test('arrastar colaborador para outra equipe preserva alocação manual e adota rigorosamente as folgas da equipe de destino', () => {
+  const employees = Array.from({ length: 40 }, (_, i) => ({
+    id: `emp-${i + 1}`,
+    name: `Colaborador ${i + 1}`,
+    registration: String(1001 + i),
+    role: 'Motorista',
+    shiftId: 'manha',
+  }));
+  const validIds = new Set(employees.map((e) => e.id));
+
+  const distributed = distributeEmployeesToTeams(employees, 7);
+  const initialAssignments = {};
+  distributed.forEach(({ team, members }) => {
+    initialAssignments[team.id] = members.map((m) => m.id);
+  });
+
+  const monthSchedule = buildInitialSchedule(
+    2026,
+    10,
+    employees,
+    'manha',
+    'Motorista',
+    7,
+    '5x2',
+    initialAssignments,
+    undefined,
+    'weekly_rotation',
+    'interleaved'
+  );
+
+  // Move 2 colaboradores da Equipe 0 para a Equipe 3 (quebra o limite antigo de diff <= 1)
+  const movedEmp1 = initialAssignments[0][0];
+  const movedEmp2 = initialAssignments[0][1];
+  let updatedAssignments = moveEmployeeInTeamAssignments(initialAssignments, 7, movedEmp1, 3);
+  updatedAssignments = moveEmployeeInTeamAssignments(updatedAssignments, 7, movedEmp2, 3);
+
+  assert.equal(
+    hasValidTeamAssignments(updatedAssignments, 7, validIds),
+    true,
+    'Ajuste manual de equipes após arrastar deve continuar válido mesmo com diferença > 1 entre equipes'
+  );
+  assert.equal(hasValidTeamAssignments(updatedAssignments, 8, validIds), false);
+  assert.ok(!updatedAssignments[0].includes(movedEmp1));
+  assert.ok(updatedAssignments[3].includes(movedEmp1));
+  assert.ok(updatedAssignments[3].includes(movedEmp2));
+
+  // Simula marcação individual em um colega da equipe de destino e no próprio colaborador transferido
+  const destReferenceId = initialAssignments[3][0];
+  monthSchedule[destReferenceId][15] = 'ATESTADO';
+  monthSchedule[movedEmp1][20] = 'FOLGA_FERIADO';
+
+  const newEmp1Schedule = buildTransferredEmployeeSchedule({
+    daysInMonth: 30,
+    year: 2026,
+    month: 10,
+    targetTeamId: 3,
+    targetTeamMemberIds: updatedAssignments[3],
+    sourceEmpId: movedEmp1,
+    monthSchedule,
+    scaleType: '5x2',
+    numTeams: 7,
+    offDayStyle: 'interleaved',
+    rotationMode: 'weekly_rotation',
+  });
+
+  // Todos os outros dias seguem o padrão real da equipe de destino (usando outro colega da equipe 3 como referência)
+  const cleanPeerId = initialAssignments[3][1];
+  for (let d = 1; d <= 30; d++) {
+    if (d === 20) {
+      assert.equal(newEmp1Schedule[d], 'FOLGA_FERIADO', 'Marcação especial individual do colaborador deve ser preservada');
+    } else {
+      assert.equal(
+        newEmp1Schedule[d],
+        monthSchedule[cleanPeerId][d],
+        `Dia ${d} do colaborador transferido deve coincidir exatamente com a equipe de destino`
+      );
+    }
+  }
+
+  // Caso em que a equipe de destino estava vazia: cai exatamente no padrão algorítmico da equipe
+  const emptyTargetSchedule = buildTransferredEmployeeSchedule({
+    daysInMonth: 30,
+    year: 2026,
+    month: 10,
+    targetTeamId: 2,
+    targetTeamMemberIds: [movedEmp2],
+    sourceEmpId: movedEmp2,
+    monthSchedule: { [movedEmp2]: monthSchedule[movedEmp2] },
+    scaleType: '5x2',
+    numTeams: 7,
+    offDayStyle: 'consecutive',
+    rotationMode: 'weekly_rotation',
+  });
+
+  for (let d = 1; d <= 30; d++) {
+    assert.equal(
+      emptyTargetSchedule[d],
+      isTeamOff5x2(2026, 10, d, 2, 'weekly_rotation', 'consecutive'),
+      `Dia ${d} em equipe vazia deve seguir o padrão exato da equipe 2`
+    );
+  }
+});
+
+test('syncTeamAssignmentsWithEmployees mantém colaboradores existentes na mesma equipe ao cadastrar ou excluir outros', () => {
+  const initialEmps = Array.from({ length: 14 }, (_, i) => ({ id: `emp-${i + 1}` }));
+  const dist = distributeEmployeesToTeams(initialEmps, 7);
+  const initialAssignments = Object.fromEntries(dist.map(({ team, members }) => [team.id, members.map((m) => m.id)]));
+
+  // 1. Cadastra Leila (entra na primeira equipe menor, ex.: Equipe 0)
+  const leila = { id: '1796130000001' };
+  const afterLeilaList = [leila, ...initialEmps];
+  const sync1 = syncTeamAssignmentsWithEmployees(initialAssignments, 7, afterLeilaList);
+  assert.equal(sync1.changed, true);
+  assert.ok(sync1.updated[0].includes(leila.id), 'Leila entrou na Equipe 0');
+
+  // 2. Cadastra João depois de Leila (prepending no início do array, como faz App.tsx)
+  const joao = { id: '1796130000002' };
+  const afterJoaoList = [joao, leila, ...initialEmps];
+  const sync2 = syncTeamAssignmentsWithEmployees(sync1.updated, 7, afterJoaoList);
+  assert.equal(sync2.changed, true);
+  assert.ok(sync2.updated[0].includes(leila.id), 'Leila deve permanecer na Equipe 0 ao cadastrar João');
+  assert.ok(sync2.updated[1].includes(joao.id), 'João entra na próxima menor equipe (Equipe 1)');
+
+  // 3. Exclui outro colaborador da própria Equipe 0
+  const removedId = sync2.updated[0][0];
+  const afterDeleteList = afterJoaoList.filter((e) => e.id !== removedId);
+  const sync3 = syncTeamAssignmentsWithEmployees(sync2.updated, 7, afterDeleteList);
+  assert.equal(sync3.changed, true);
+  assert.ok(!sync3.updated[0].includes(removedId), 'Colaborador excluído deve ser removido');
+  assert.ok(sync3.updated[0].includes(leila.id), 'Leila deve permanecer na Equipe 0 mesmo após exclusão na equipe');
+  assert.ok(sync3.updated[1].includes(joao.id), 'João deve permanecer na Equipe 1');
 });
