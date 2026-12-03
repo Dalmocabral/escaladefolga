@@ -145,6 +145,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
   const storageKeyMonthlyScales = `escala_db_monthly_scales_v4_${shift.id}_${roleName.replace(/\s+/g, '_')}`;
   const storageKeyMonthlyOffDayStyles = `escala_db_monthly_off_styles_v4_${shift.id}_${roleName.replace(/\s+/g, '_')}`;
   const storageKeyMonthlyTeams = `escala_db_monthly_teams_v4_${shift.id}_${roleName.replace(/\s+/g, '_')}`;
+  const storageKeyManualMonths = `escala_db_manual_months_v4_${shift.id}_${roleName.replace(/\s+/g, '_')}`;
 
   const tableContainerRef = useRef<HTMLDivElement>(null);
 
@@ -189,6 +190,25 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
   const lastSyncedLeavesRef = useRef<string | null>(null);
   const lastSyncedConfigRef = useRef<string | null>(null);
   const lastSyncedMonthsRef = useRef<Record<string, string> | null>(null);
+
+  // Rastreia meses zerados/iniciados manualmente para impedir autopreenchimento ou auto-cura indesejada
+  const [manualMonths, setManualMonths] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem(storageKeyManualMonths);
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKeyManualMonths, JSON.stringify(manualMonths));
+    } catch {
+      // ignore
+    }
+  }, [manualMonths, storageKeyManualMonths]);
 
   // Salva afastamentos no banco local e sincroniza com nuvem/servidor quando houver alteração real
   useEffect(() => {
@@ -501,8 +521,21 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
         const daysInM = new Date(y, m + 1, 0).getDate();
         const mScale = monthlyScaleTypes[mKey] || settings.scaleType;
         const monthOffDayStyle = monthlyOffDayStyles[mKey] || settings.offDayStyle || 'consecutive';
+        const isManualOrPartial =
+          Boolean(manualMonths[mKey]) ||
+          Object.keys(monthSchedule).length < Math.ceil(categoryEmployees.length / 2);
 
         missingEmployees.forEach((emp) => {
+          if (isManualOrPartial) {
+            const blankDays: Record<number, boolean> = {};
+            for (let d = 1; d <= daysInM; d++) {
+              blankDays[d] = false;
+            }
+            monthSchedule[emp.id] = blankDays;
+            hasChanges = true;
+            return;
+          }
+
           let empTeamId = 0;
           for (let t = 0; t < safeNum; t++) {
             if ((monthTeams[t] || []).includes(emp.id)) {
@@ -535,6 +568,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     });
   }, [
     categoryEmployees,
+    manualMonths,
     monthlyOffDayStyles,
     monthlyScaleTypes,
     monthlySchedules,
@@ -572,6 +606,15 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
         void db
           .syncMonthlySchedule(shift.id, roleName, mKey, mData)
           .catch((e) => console.error(`Erro ao sincronizar escala ${mKey}:`, e));
+      }
+    });
+
+    Object.keys(lastSyncedMonthsRef.current).forEach((prevKey) => {
+      if (!(prevKey in monthlySchedules)) {
+        delete lastSyncedMonthsRef.current![prevKey];
+        void db
+          .syncMonthlySchedule(shift.id, roleName, prevKey, {})
+          .catch((e) => console.error(`Erro ao limpar escala ${prevKey}:`, e));
       }
     });
   }, [monthlySchedules, storageKeySchedules, shift.id, roleName]);
@@ -792,6 +835,16 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
 
     Object.entries(updatedSchedules).forEach(([monthKey, monthData]) => {
       if (!monthData || Object.keys(monthData).length === 0) return;
+      if (manualMonths[monthKey]) return;
+
+      // Protege escalas construídas manualmente (onde poucos dias de folga foram preenchidos até o momento)
+      const empEntries = Object.values(monthData);
+      const employeesWithFullOffs = empEntries.filter((daysMap) => {
+        const offCount = Object.values(daysMap || {}).filter((v) => v === true || v === 'FOLGA').length;
+        return offCount >= 6;
+      }).length;
+      if (employeesWithFullOffs < Math.ceil(categoryEmployees.length / 2)) return;
+
       const [yStr, mStr] = monthKey.split('-');
       const y = parseInt(yStr, 10);
       const m = parseInt(mStr, 10);
@@ -994,7 +1047,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     if (hasChanges) {
       setMonthlySchedules(updatedSchedules);
     }
-  }, [distributedTeams, monthlyScaleTypes, monthlyOffDayStyles, settings]);
+  }, [distributedTeams, monthlyScaleTypes, monthlyOffDayStyles, settings, manualMonths, categoryEmployees.length]);
 
   // 4. Modals state
   const [isConfigOpen, setIsConfigOpen] = useState(false);
@@ -1154,10 +1207,28 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     const dateStr = dateCol
       ? `${dateCol.dd}/${String(viewMonth + 1).padStart(2, '0')}`
       : `${dayNumber}`;
+    const daysInCurrentMonth = dateColumns.length;
+
+    if (Object.keys(currentMonthSchedule).length === 0) {
+      setManualMonths((prev) => ({ ...prev, [currentMonthKey]: true }));
+    }
 
     setMonthlySchedules((prev) => {
       const monthData = prev[currentMonthKey] || {};
-      const empOff = monthData[empId] || {};
+      const wasEmpty = Object.keys(monthData).length === 0;
+      const baseMonthData: Record<string, Record<number, boolean | string>> = wasEmpty ? {} : { ...monthData };
+
+      if (wasEmpty) {
+        categoryEmployees.forEach((categoryEmp) => {
+          const blankDays: Record<number, boolean> = {};
+          for (let d = 1; d <= daysInCurrentMonth; d++) {
+            blankDays[d] = false;
+          }
+          baseMonthData[categoryEmp.id] = blankDays;
+        });
+      }
+
+      const empOff = baseMonthData[empId] || {};
 
       let nextVal: boolean | string;
       if (option === 'TRABALHO') {
@@ -1171,7 +1242,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       return {
         ...prev,
         [currentMonthKey]: {
-          ...monthData,
+          ...baseMonthData,
           [empId]: {
             ...empOff,
             [dayNumber]: nextVal,
@@ -1493,6 +1564,10 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
         ...prev,
         [targetKey]: effectiveScaleType,
       }));
+      setManualMonths((prev) => ({
+        ...prev,
+        [targetKey]: true,
+      }));
       setMonthlySchedules((prev) => ({
         ...prev,
         [targetKey]: blankMonthData,
@@ -1763,6 +1838,12 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
           })
         : newMonthData;
 
+    setManualMonths((prev) => {
+      if (!prev[targetKey]) return prev;
+      const next = { ...prev };
+      delete next[targetKey];
+      return next;
+    });
     setMonthlySchedules((prev) => ({
       ...prev,
       [targetKey]: finalMonthData,
@@ -1858,6 +1939,10 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
     ) {
       return;
     }
+    setManualMonths((prev) => ({
+      ...prev,
+      [currentMonthKey]: true,
+    }));
     setMonthlySchedules((prev) => {
       const next = { ...prev };
       delete next[currentMonthKey];
