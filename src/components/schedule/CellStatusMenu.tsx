@@ -4,6 +4,7 @@ import { Check, X } from 'lucide-react';
 
 export type CellOptionKey =
   | 'FOLGA'
+  | 'FOLGA_VARIAVEL'
   | 'FOLGA_FERIADO'
   | 'ATESTADO'
   | 'TREINAMENTO'
@@ -43,7 +44,14 @@ export const CELL_STATUS_CONFIG: Record<
     shortLabel: 'Folga',
     emoji: '⚪',
     badgeClass: 'bg-white border-slate-300 text-slate-800',
-    description: 'Folga regulamentar da escala',
+    description: 'Folga regulamentar da escala (DF)',
+  },
+  FOLGA_VARIAVEL: {
+    label: 'Folga Variável (FV)',
+    shortLabel: 'FV',
+    emoji: '🔹',
+    badgeClass: 'bg-sky-100 border-sky-300 text-sky-900',
+    description: 'Folga variável manual (ex: 4x1 / 22x8)',
   },
   FOLGA_FERIADO: {
     label: 'Folga Feriado',
@@ -105,6 +113,7 @@ export const CELL_STATUS_CONFIG: Record<
 
 const ORDERED_OPTIONS: CellOptionKey[] = [
   'FOLGA',
+  'FOLGA_VARIAVEL',
   'FOLGA_FERIADO',
   'ATESTADO',
   'TREINAMENTO',

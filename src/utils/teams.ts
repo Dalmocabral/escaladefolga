@@ -105,6 +105,11 @@ export const getInitialTeamOffDay = (
     return customTeamOffDays[teamIdx];
   }
 
+  if (scaleType === '4x1') {
+    // Escala 4x1: ciclo de 5 dias (4 trabalhados + 1 descanso fixo DF)
+    return (teamIdx % 5) + 1;
+  }
+
   if (scaleType === '5x1') {
     // Escala 5x1: ciclo de 6 dias (5 trabalhados + 1 folga)
     return (teamIdx % 6) + 1;
@@ -346,7 +351,8 @@ export function inferTeamsFromMonthSchedule(
     result[i] = [];
   }
 
-  const cycleLen = scaleType === '5x1' ? 6 : scaleType === '5x2' ? 7 : scaleType === '6x1' ? 7 : 2;
+  const cycleLen =
+    scaleType === '4x1' ? 5 : scaleType === '5x1' ? 6 : scaleType === '5x2' ? 7 : scaleType === '6x1' ? 7 : 2;
   const assigned = new Set<string>();
 
   employees.forEach((emp) => {
@@ -363,7 +369,9 @@ export function inferTeamsFromMonthSchedule(
 
     if (firstOff !== -1) {
       let teamId = 0;
-      if (scaleType === '5x1') {
+      if (scaleType === '4x1') {
+        teamId = (firstOff - 1) % 5;
+      } else if (scaleType === '5x1') {
         teamId = (firstOff - 1) % 6;
       } else if (scaleType === '5x2') {
         teamId = (firstOff - 1) % 7;
@@ -474,6 +482,14 @@ export function computeTeamContinuityOffDays(
     }
   }
 
+  if (targetScaleType === '4x1') {
+    if (lastDayWasOff) {
+      return { firstOff: 5, isSecondDayOfOff: false };
+    } else {
+      return { firstOff: bestWorked >= 4 ? 1 : 5 - bestWorked, isSecondDayOfOff: false };
+    }
+  }
+
   if (targetScaleType === '5x1') {
     if (lastDayWasOff) {
       return { firstOff: 6, isSecondDayOfOff: false };
@@ -518,6 +534,11 @@ export function buildTeamMonthOffDays(
           ((d - f) % 7 + 7) % 7 === 0 ||
           ((d - (f + 1)) % 7 + 7) % 7 === 0;
       }
+    }
+  } else if (scaleType === '4x1') {
+    const f = continuity.firstOff;
+    for (let d = 1; d <= daysInTarget; d++) {
+      days[d] = ((d - f) % 5 + 5) % 5 === 0;
     }
   } else if (scaleType === '5x1') {
     const f = continuity.firstOff;
@@ -739,7 +760,8 @@ export function buildInitialSchedule(
   const catEmployees = employees.filter(
     (e) => e.shiftId === shiftId && e.role.toLowerCase() === roleName.toLowerCase()
   );
-  const cycleLen = scaleType === '5x1' ? 6 : scaleType === '5x2' ? 7 : scaleType === '6x1' ? 7 : 2;
+  const cycleLen =
+    scaleType === '4x1' ? 5 : scaleType === '5x1' ? 6 : scaleType === '5x2' ? 7 : scaleType === '6x1' ? 7 : 2;
   const daysInMonth = new Date(year, month + 1, 0).getDate();
 
   const monthSundays: number[] = [];
@@ -992,7 +1014,8 @@ export function buildTransferredEmployeeSchedule({
 
   const existingEmpSchedule = monthSchedule[sourceEmpId];
   const firstOff = getInitialTeamOffDay(targetTeamId, numTeams, scaleType, customTeamOffDays);
-  const cycleLen = scaleType === '5x1' ? 6 : scaleType === '5x2' ? 7 : scaleType === '6x1' ? 7 : 2;
+  const cycleLen =
+    scaleType === '4x1' ? 5 : scaleType === '5x1' ? 6 : scaleType === '5x2' ? 7 : scaleType === '6x1' ? 7 : 2;
   const destPattern: Record<number, boolean | string> = {};
 
   for (let d = 1; d <= daysInMonth; d++) {

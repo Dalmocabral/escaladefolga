@@ -656,7 +656,7 @@ export const DailyStaffingPage: React.FC<DailyStaffingPageProps> = ({
                   <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
                     {selectedCategoryDetails.employees.map(({ employee, status, statusLabel, teamName }) => {
                       let badgeClass = 'bg-cyan-50 text-cyan-800 border-cyan-200';
-                      if (status === 'FOLGA' || status === 'FOLGA_FERIADO' || status === 'DISPENSA') {
+                      if (status === 'FOLGA' || status === 'FOLGA_VARIAVEL' || status === 'FOLGA_FERIADO' || status === 'DISPENSA') {
                         badgeClass = 'bg-rose-50 text-rose-800 border-rose-200';
                       } else if (status === 'FERIAS') {
                         badgeClass = 'bg-purple-50 text-purple-800 border-purple-200';

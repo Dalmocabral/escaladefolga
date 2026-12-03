@@ -84,7 +84,7 @@ export const STANDARD_STAFFING_CATEGORIES: StaffingCategoryConfig[] = [
 
 export interface EmployeeDayStatus {
   employee: Employee;
-  status: 'TRABALHO' | 'FOLGA' | 'FOLGA_FERIADO' | 'FERIAS' | 'ATESTADO' | 'TREINAMENTO' | 'INSS' | 'EXAME' | 'PERIODICO' | 'DISPENSA';
+  status: 'TRABALHO' | 'FOLGA' | 'FOLGA_VARIAVEL' | 'FOLGA_FERIADO' | 'FERIAS' | 'ATESTADO' | 'TREINAMENTO' | 'INSS' | 'EXAME' | 'PERIODICO' | 'DISPENSA';
   statusLabel: string;
   teamName: string;
 }
@@ -561,6 +561,10 @@ function computeCategoryRow(
       dayVal = fallbackSchedule[emp.id][dayNumber];
     }
 
+    if (dayVal === 'FOLGA_VARIAVEL' || dayVal === 'FV') {
+      folgaCount++;
+      return { employee: emp, status: 'FOLGA_VARIAVEL', statusLabel: 'Folga Variável (FV)', teamName };
+    }
     if (dayVal === 'FOLGA_FERIADO') {
       folgaCount++;
       return { employee: emp, status: 'FOLGA_FERIADO', statusLabel: 'Folga Feriado', teamName };

@@ -188,7 +188,15 @@ export async function exportScheduleToExcel(params: {
           const rawVal = empOffs[col.dayNumber];
           const isOff = rawVal === true || rawVal === 'FOLGA';
 
-          if (rawVal === 'FOLGA_FERIADO') {
+          if (rawVal === 'FOLGA_VARIAVEL' || rawVal === 'FV') {
+            dayCell.value = 'FV';
+            dayCell.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: { argb: 'FFE0F2FE' }, // Azul celeste suave para Folga Variável
+            };
+            dayCell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF0369A1' } };
+          } else if (rawVal === 'FOLGA_FERIADO') {
             dayCell.value = 'F. Feriado';
             dayCell.fill = {
               type: 'pattern',
@@ -327,8 +335,13 @@ export async function exportScheduleToExcel(params: {
         );
         if (empActiveLeave) return;
         const val = empOffs[col.dayNumber];
-        const isOff = val === true || val === 'FOLGA';
-        const isSpecial = typeof val === 'string' && val !== 'FOLGA' && val !== 'TRABALHO';
+        const isOff = val === true || val === 'FOLGA' || val === 'FOLGA_VARIAVEL' || val === 'FV';
+        const isSpecial =
+          typeof val === 'string' &&
+          val !== 'FOLGA' &&
+          val !== 'FOLGA_VARIAVEL' &&
+          val !== 'FV' &&
+          val !== 'TRABALHO';
         if (!isOff && !isSpecial) {
           countWorking++;
         } else if (isOff) {
@@ -348,7 +361,7 @@ export async function exportScheduleToExcel(params: {
     cCell.border = borderAll;
 
     fCell.value = {
-      formula: `COUNTIF(${colLetter}${firstEmpRow}:${colLetter}${lastEmpRow}, "Folga")`,
+      formula: `COUNTIF(${colLetter}${firstEmpRow}:${colLetter}${lastEmpRow}, "Folga") + COUNTIF(${colLetter}${firstEmpRow}:${colLetter}${lastEmpRow}, "FV")`,
       result: countOff,
     };
     fCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFE65100' } };

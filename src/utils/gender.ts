@@ -190,7 +190,7 @@ function maxWorkStreakInRange(
   let maxStreak = 0;
   for (let d = 1; d <= daysInMonth; d++) {
     const val = schedule[d];
-    const isOff = val === true || val === 'FOLGA';
+    const isOff = val === true || val === 'FOLGA' || val === 'FOLGA_VARIAVEL' || val === 'FOLGA_FERIADO';
     if (isOff) {
       streak = 0;
     } else {
@@ -304,7 +304,7 @@ export function applyFemaleBiweeklySundayRule(options: {
         }
       }
 
-      if (scaleType === '5x2' || scaleType === '5x1' || scaleType === '6x1') {
+      if (scaleType === '5x2' || scaleType === '5x1' || scaleType === '4x1' || scaleType === '6x1') {
         // Escolhe a troca na mesma semana que mantém <= 6 dias seguidos trabalhados (e menor sequência)
         let bestSwapDay: number | null = null;
         let bestStreak = Infinity;

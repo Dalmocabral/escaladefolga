@@ -123,12 +123,13 @@ export const RoleScheduleConfigModal: React.FC<RoleScheduleConfigModalProps> = (
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-2">
               Regime de Escala da Categoria
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               {[
+                { id: '4x1', label: '4x1', desc: '4 trab. / 1 DF' },
                 { id: '5x1', label: '5x1', desc: '5 trab. / 1 folga' },
                 { id: '5x2', label: '5x2', desc: '5 trab. / 2 folgas' },
                 { id: '6x1', label: '6x1', desc: '6 trab. / 1 folga' },
-                { id: '12x36', label: '12x36', desc: '12h trab. / 36h folga' },
+                { id: '12x36', label: '12x36', desc: '12h / 36h' },
               ].map((item) => (
                 <button
                   key={item.id}
@@ -139,6 +140,8 @@ export const RoleScheduleConfigModal: React.FC<RoleScheduleConfigModalProps> = (
                     if (newScale === '5x2') {
                       setNumTeams(7);
                       setRotationMode('weekly_rotation');
+                    } else if (newScale === '4x1') {
+                      setNumTeams(5);
                     }
                   }}
                   className={`p-3 rounded-xl border text-left transition ${
@@ -168,6 +171,8 @@ export const RoleScheduleConfigModal: React.FC<RoleScheduleConfigModalProps> = (
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
               {[2, 3, 4, 5, 6, 7].map((count) => {
                 const isIdeal5x2 = scaleType === '5x2' && count === 7;
+                const isIdeal4x1 = scaleType === '4x1' && count === 5;
+                const isIdeal = isIdeal5x2 || isIdeal4x1;
                 return (
                   <button
                     key={count}
@@ -181,15 +186,15 @@ export const RoleScheduleConfigModal: React.FC<RoleScheduleConfigModalProps> = (
                     className={`flex-1 min-w-[55px] py-2 px-1 text-xs font-bold rounded-xl border transition relative ${
                       numTeams === count
                         ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                        : isIdeal5x2
+                        : isIdeal
                         ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
                         : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
                     <span>{count} Eq.</span>
-                    {isIdeal5x2 && (
+                    {isIdeal && (
                       <span className={`block text-[9px] font-semibold ${numTeams === count ? 'text-blue-100' : 'text-emerald-700'}`}>
-                        ★ Ideal 5x2
+                        {isIdeal5x2 ? '★ Ideal 5x2' : '★ Ideal 4x1'}
                       </span>
                     )}
                   </button>
@@ -202,6 +207,15 @@ export const RoleScheduleConfigModal: React.FC<RoleScheduleConfigModalProps> = (
                 <span className="text-base leading-none">💡</span>
                 <div>
                   <strong>Dica para Escala 5x2:</strong> Como o ciclo da 5x2 é semanal (7 dias), utilizar <strong>7 equipes</strong> garante que exatamente 2 equipes folguem e 5 trabalhem em todos os dias (segunda a domingo), mantendo o efetivo diário perfeitamente equilibrado para qualquer quantidade de colaboradores (ex: 9, 10, 19, 20, 25 ou 40).
+                </div>
+              </div>
+            )}
+
+            {scaleType === '4x1' && numTeams !== 5 && (
+              <div className="mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 flex items-start gap-2">
+                <span className="text-base leading-none">💡</span>
+                <div>
+                  <strong>Dica para Escala 4x1 (DF + FV):</strong> Como o ciclo 4x1 é de 5 dias (4 trabalhados + 1 Descanso Fixo), utilizar <strong>5 equipes</strong> mantém exatamente 1 equipe de DF por dia, estabilizando o efetivo diário e garantindo máximo de 4 dias seguidos de trabalho.
                 </div>
               </div>
             )}
@@ -406,13 +420,13 @@ export const RoleScheduleConfigModal: React.FC<RoleScheduleConfigModalProps> = (
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] text-slate-500">1º Dia de Folga:</span>
                           <select
-                            value={currentVal}
+                            value={Math.min(currentVal, scaleType === '4x1' ? 5 : 7)}
                             onChange={(e) =>
                               handleCustomDayChange(team.id, Number(e.target.value))
                             }
                             className="bg-slate-50 border border-slate-300 text-xs font-bold text-slate-800 rounded-lg px-2 py-1 focus:bg-white focus:ring-2 focus:ring-blue-500"
                           >
-                            {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                            {(scaleType === '4x1' ? [1, 2, 3, 4, 5] : [1, 2, 3, 4, 5, 6, 7]).map((d) => (
                               <option key={d} value={d}>
                                 Dia {String(d).padStart(2, '0')}
                               </option>

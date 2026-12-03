@@ -175,7 +175,7 @@ export const GenerateFolgaModal: React.FC<GenerateFolgaModalProps> = ({
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-2">
               Regime de Escala para {selectedMonthName} / {targetYear}
             </label>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <button
                 type="button"
                 onClick={() => setTargetScaleType('5x2')}
@@ -187,7 +187,7 @@ export const GenerateFolgaModal: React.FC<GenerateFolgaModalProps> = ({
               >
                 <div>
                   <div className="font-bold text-xs text-slate-900">Escala 5x2</div>
-                  <div className="text-[10px] text-slate-500">5 dias de trabalho x 2 folgas semanais</div>
+                  <div className="text-[10px] text-slate-500">5 trab. x 2 folgas semanais</div>
                 </div>
                 {targetScaleType === '5x2' && <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />}
               </button>
@@ -203,11 +203,33 @@ export const GenerateFolgaModal: React.FC<GenerateFolgaModalProps> = ({
               >
                 <div>
                   <div className="font-bold text-xs text-slate-900">Escala 5x1</div>
-                  <div className="text-[10px] text-slate-500">5 dias de trabalho x 1 folga</div>
+                  <div className="text-[10px] text-slate-500">5 trab. x 1 folga</div>
                 </div>
                 {targetScaleType === '5x1' && <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />}
               </button>
+
+              <button
+                type="button"
+                onClick={() => setTargetScaleType('4x1')}
+                className={`p-3 rounded-xl border text-left transition flex items-center justify-between ${
+                  targetScaleType === '4x1'
+                    ? 'border-blue-600 bg-blue-50/80 ring-2 ring-blue-500/20'
+                    : 'border-slate-200 hover:border-slate-300 bg-white'
+                }`}
+              >
+                <div>
+                  <div className="font-bold text-xs text-slate-900">Escala 4x1</div>
+                  <div className="text-[10px] text-slate-500">4 trab. x 1 DF (+ FV manual)</div>
+                </div>
+                {targetScaleType === '4x1' && <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />}
+              </button>
             </div>
+
+            {targetScaleType === '4x1' && (
+              <div className="mt-2.5 p-2.5 bg-sky-50 border border-sky-200 rounded-xl text-[11px] text-sky-900 leading-snug">
+                <strong>Escala 4x1 (DF + FV):</strong> Gera o Descanso Fixo (DF) a cada 5 dias (máx. 4 dias seguidos). Após gerar, clique nas células desejadas na tabela e selecione <strong>Folga Variável (FV)</strong> para lançar as folgas variáveis manualmente.
+              </div>
+            )}
 
             {/* Sub-opção exclusiva para Escala 5x2: Consecutivas vs Intercaladas */}
             {targetScaleType === '5x2' && (

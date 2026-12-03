@@ -115,6 +115,7 @@ export { getInitialTeamOffDay };
 export const getDayStatus = (val: boolean | string | undefined): CellOptionKey => {
   if (!val || val === 'TRABALHO') return 'TRABALHO';
   if (val === true || val === 'FOLGA') return 'FOLGA';
+  if (val === 'FOLGA_VARIAVEL' || val === 'FV') return 'FOLGA_VARIAVEL';
   if (val === 'FOLGA_FERIADO') return 'FOLGA_FERIADO';
   if (val === 'ATESTADO' || val === 'ATESTADO_MEDICO' || val === 'ATESTADOS') return 'ATESTADO';
   if (val === 'TREINAMENTO') return 'TREINAMENTO';
@@ -794,7 +795,8 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       const [yStr, mStr] = monthKey.split('-');
       const y = parseInt(yStr, 10);
       const m = parseInt(mStr, 10);
-      const is5x2 = settings.scaleType === '5x2' || monthlyScaleTypes[monthKey] === '5x2';
+      const effectiveMonthScale = monthlyScaleTypes[monthKey] || settings.scaleType;
+      const is5x2 = effectiveMonthScale === '5x2';
       if (!is5x2) return;
 
       const monthOffDayStyle: OffDayStyle = monthlyOffDayStyles[monthKey] || settings.offDayStyle || 'consecutive';
@@ -2052,7 +2054,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
       const team = employeeTeamMap.get(emp.id) || TEAMS[0];
       const offs = getEmployeeOffsMap(emp.id, team.id);
       const val = offs[selectedDayForMetrics];
-      return val === true || val === 'FOLGA' || val === 'FOLGA_FERIADO' || val === 'DISPENSA';
+      return val === true || val === 'FOLGA' || val === 'FOLGA_VARIAVEL' || val === 'FV' || val === 'FOLGA_FERIADO' || val === 'DISPENSA';
     });
   }, [categoryEmployees, leaves, selectedDateStr, selectedDayForMetrics, employeeTeamMap, currentMonthSchedule, isCurrentMonthGenerated, settings]);
   const totalFolgaHoje = folgaTodayList.length;
@@ -2488,7 +2490,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                         const dayLeave = getDayLeave(emp.id, c.fullDate);
                         if (dayLeave) return false;
                         const status = getDayStatus(empOffs[c.dayNumber]);
-                        return c.isSunday && (status === 'FOLGA' || status === 'FOLGA_FERIADO');
+                        return c.isSunday && (status === 'FOLGA' || status === 'FOLGA_VARIAVEL' || status === 'FOLGA_FERIADO');
                       }).length;
 
                       const isBeingDragged = draggedEmpId === emp.id;
@@ -2628,7 +2630,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                                     ? 'bg-blue-50/20'
                                     : ''
                                 }`}
-                                title={`${emp.name} - ${col.dd}/${String(viewMonth + 1).padStart(2, '0')}: Clique para escolher (Folga, Folga Feriado, Treinamento, Dispensa, INSS, Exame, Periódico)`}
+                                title={`${emp.name} - ${col.dd}/${String(viewMonth + 1).padStart(2, '0')}: Clique para escolher (Folga, Folga Variável FV, Folga Feriado, Treinamento, Dispensa, INSS, Exame, Periódico)`}
                               >
                                 {dayLeave ? (
                                   /* Afastamento: Férias, Atestado, INSS ou Exame */
@@ -2655,6 +2657,11 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
                                   /* Folga: Card branco nítido com borda suave */
                                   <div className="w-full h-7 rounded-md bg-white border border-slate-300 text-slate-800 text-[10px] font-bold flex items-center justify-center shadow-2xs hover:bg-slate-100">
                                     Folga
+                                  </div>
+                                ) : cellStatus === 'FOLGA_VARIAVEL' ? (
+                                  /* Folga Variável (FV) manual */
+                                  <div className="w-full h-7 rounded-md bg-sky-100 border border-sky-300 text-sky-900 text-[10px] font-extrabold flex items-center justify-center shadow-2xs hover:bg-sky-200" title="Folga Variável (FV)">
+                                    FV
                                   </div>
                                 ) : cellStatus === 'FOLGA_FERIADO' ? (
                                   /* Folga Feriado */
@@ -2726,7 +2733,7 @@ export const RoleSchedulePage: React.FC<RoleSchedulePageProps> = ({
             let targetTeams = distributedTeams;
             if (numTeamsChanged || distributedTeams.length !== newSettings.numTeams) {
               // Redistribui imediatamente para todas as novas equipes
-              const newDist = distributeEmployeesToTeams(categoryEmployees, newSettings.numTeams);
+              const newDist = distributeEmployeesToTeams(categoryEmployees, newSettings.numTeams, vacationEmpIds);
               const newAssignments: Record<number, string[]> = {};
               for (let i = 0; i < newSettings.numTeams; i++) {
                 newAssignments[i] = [];
